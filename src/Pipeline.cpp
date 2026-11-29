@@ -8,6 +8,8 @@
 #include <opencv2/imgcodecs.hpp>
 
 #include <algorithm>
+#include <chrono>
+#include <ctime>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -71,6 +73,33 @@ std::vector<std::string> parkingZoneNames(const std::vector<Zone>& zones) {
     return names;
 }
 
+std::string joinInts(const std::vector<int>& values) {
+    std::ostringstream out;
+    for (std::size_t index = 0; index < values.size(); ++index) {
+        if (index > 0) {
+            out << ",";
+        }
+        out << values[index];
+    }
+    return out.str();
+}
+
+std::string makeRunId() {
+    const auto now = std::chrono::system_clock::now();
+    const std::time_t raw = std::chrono::system_clock::to_time_t(now);
+    std::tm local{};
+#ifdef _WIN32
+    localtime_s(&local, &raw);
+#else
+    localtime_r(&raw, &local);
+#endif
+    const auto milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count() % 1000;
+    std::ostringstream out;
+    out << std::put_time(&local, "%Y%m%d_%H%M%S") << "_"
+        << std::setw(3) << std::setfill('0') << milliseconds;
+    return out.str();
+}
+
 }
 
 Pipeline::Pipeline(AppConfig config) : config_(std::move(config)) {
@@ -89,6 +118,32 @@ int Pipeline::run() {
         }
     };
 
+    const std::string runId = makeRunId();
+    log("Run: " + runId);
+    log("Config: " + std::filesystem::absolute(config_.configPath).lexically_normal().string());
+    log("Zones: " + std::to_string(config_.zones.size()));
+    for (const auto& zone : config_.zones) {
+        log("  zone name=" + zone.name + " type=" + ZoneManager::typeToString(zone.type) +
+            " enabled=" + (zone.enabled ? "true" : "false") +
+            " points=" + std::to_string(zone.points.size()));
+    }
+
+    const DetectorSettings& detectorSettings = config_.detector;
+    std::ostringstream detectorInfo;
+    detectorInfo << "Detector: confidence=" << detectorSettings.confidence
+                 << " imgsz=" << detectorSettings.imgsz
+                 << " iou=" << detectorSettings.iou
+                 << " device=" << detectorSettings.device
+                 << " mode=" << detectorSettings.mode
+                 << " classes=" << joinInts(detectorSettings.classes)
+                 << " rows=" << detectorSettings.tiling.rows
+                 << " cols=" << detectorSettings.tiling.cols
+                 << " overlap=" << detectorSettings.tiling.overlap
+                 << " merge_iou=" << detectorSettings.tiling.mergeIou;
+    log(detectorInfo.str());
+    log("Preview: enabled=" + std::string(config_.preview.enabled ? "true" : "false") +
+        " every_n=" + std::to_string(config_.preview.everyN));
+
     ImageLoader loader(config_.imagesDir, config_.maxImages);
     const std::vector<ImageEntry> images = loader.list();
     log("Found images: " + std::to_string(images.size()));
@@ -98,6 +153,7 @@ int Pipeline::run() {
 
     VehicleDetector detector(config_.detector);
     log("Model: " + detector.modelInfo());
+    log("ONNX input size: " + std::to_string(detector.inputSize()));
 
     std::ofstream detectionsCsv(config_.outputDir / "detections.csv", std::ios::trunc);
     detectionsCsv << "timestamp,filename,class_id,class_name,confidence,x,y,width,height,bottom_x,bottom_y\n";
@@ -149,10 +205,15 @@ int Pipeline::run() {
         }
         occupancyCsv << "\n";
 
-        if (config_.preview.enabled && (index + 1) % static_cast<std::size_t>(config_.preview.everyN) == 1) {
+        if (config_.preview.enabled && index % static_cast<std::size_t>(config_.preview.everyN) == 0) {
             const cv::Mat preview = Visualizer::draw(image, detections, config_.zones, result);
-            const std::filesystem::path output = previewDir / (entry.path.stem().string() + "_preview.jpg");
-            cv::imwrite(output.string(), preview, {cv::IMWRITE_JPEG_QUALITY, 90});
+            const std::filesystem::path output =
+                previewDir / (runId + "_" + entry.path.stem().string() + "_preview.jpg");
+            if (cv::imwrite(output.string(), preview, {cv::IMWRITE_JPEG_QUALITY, 90})) {
+                log("Preview: " + output.string());
+            } else {
+                log("Preview failed: " + output.string());
+            }
         }
 
         ++processed;

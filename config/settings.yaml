@@ -16,7 +16,7 @@ detector:
     merge_iou: 0.70
 preview:
   enabled: true
-  every_n: 5
+  every_n: 1
 processing:
   max_images: 0
 zones:

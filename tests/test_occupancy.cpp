@@ -5,6 +5,8 @@
 
 #include <opencv2/core.hpp>
 
+#include <utility>
+
 using namespace parking;
 
 namespace {
@@ -16,6 +18,15 @@ Detection makeDetection(int x, int y, int width, int height, int classId, float 
     detection.confidence = confidence;
     detection.bottomCenter = cv::Point2f(static_cast<float>(x + width / 2), static_cast<float>(y + height));
     return detection;
+}
+
+Detection detectionInTile(const cv::Rect& tile, int x, int y, int width, int height, float confidence) {
+    Detection detection = makeDetection(tile.x + x, tile.y + y, width, height, 2, confidence);
+    return detection;
+}
+
+bool sameRect(const cv::Rect& a, const cv::Rect& b) {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
 }
@@ -72,13 +83,61 @@ TEST(VehicleDetectorHelpersTest, MergeDuplicatesButKeepNeighbors) {
     EXPECT_FLOAT_EQ(merged[0].confidence, 0.95f);
 }
 
-TEST(VehicleDetectorHelpersTest, TilesCoverImage) {
-    const std::vector<cv::Rect> tiles = makeTiles(cv::Size(2592, 1520), 2, 2, 0.25);
-    ASSERT_EQ(tiles.size(), 4u);
-    for (const auto& tile : tiles) {
-        EXPECT_GT(tile.width, 0);
-        EXPECT_GT(tile.height, 0);
-        EXPECT_LE(tile.x, 2592 - tile.width);
-        EXPECT_LE(tile.y, 1520 - tile.height);
+TEST(VehicleDetectorHelpersTest, TilesAreDistinctAndStayInsideImage) {
+    const std::vector<cv::Size> sizes = {cv::Size(2592, 1520), cv::Size(1000, 500), cv::Size(640, 480)};
+    const std::vector<std::pair<int, int>> grids = {{1, 1}, {2, 2}, {3, 2}, {2, 3}};
+    const std::vector<double> overlaps = {0.0, 0.25, 0.5, 0.75};
+
+    for (const cv::Size& size : sizes) {
+        for (const auto& grid : grids) {
+            for (double overlap : overlaps) {
+                const std::vector<cv::Rect> tiles = makeTiles(size, grid.first, grid.second, overlap);
+                ASSERT_EQ(tiles.size(), static_cast<std::size_t>(grid.first * grid.second));
+
+                for (const auto& tile : tiles) {
+                    EXPECT_GT(tile.width, 0);
+                    EXPECT_GT(tile.height, 0);
+                    EXPECT_LE(tile.x, size.width - tile.width);
+                    EXPECT_LE(tile.y, size.height - tile.height);
+                }
+
+                for (std::size_t i = 0; i < tiles.size(); ++i) {
+                    for (std::size_t j = i + 1; j < tiles.size(); ++j) {
+                        EXPECT_FALSE(sameRect(tiles[i], tiles[j]));
+                    }
+                }
+            }
+        }
     }
+}
+
+TEST(VehicleDetectorHelpersTest, TileOverlapMatchesConfiguredFraction) {
+    const cv::Size imageSize(2592, 1520);
+    const std::vector<cv::Rect> tiles = makeTiles(imageSize, 2, 2, 0.25);
+    ASSERT_EQ(tiles.size(), 4u);
+
+    const int horizontalOverlap = tiles[0].x + tiles[0].width - tiles[1].x;
+    const int verticalOverlap = tiles[0].y + tiles[0].height - tiles[2].y;
+    EXPECT_NEAR(static_cast<double>(horizontalOverlap) / tiles[0].width, 0.25, 0.02);
+    EXPECT_NEAR(static_cast<double>(verticalOverlap) / tiles[0].height, 0.25, 0.02);
+    EXPECT_LT(tiles[0].width, imageSize.width);
+    EXPECT_LT(tiles[0].height, imageSize.height);
+}
+
+TEST(VehicleDetectorHelpersTest, MergeWorksAfterTileOffset) {
+    const std::vector<cv::Rect> tiles = makeTiles(cv::Size(2592, 1520), 2, 2, 0.25);
+    ASSERT_GE(tiles.size(), 2u);
+
+    const int sharedX = tiles[1].x + 20;
+    std::vector<Detection> detections = {
+        detectionInTile(tiles[0], sharedX, 10, 40, 40, 0.90f),
+        detectionInTile(tiles[1], 20, 10, 40, 40, 0.80f),
+        detectionInTile(tiles[1], 120, 10, 40, 40, 0.70f)
+    };
+    EXPECT_TRUE(sameRect(detections[0].box, detections[1].box));
+
+    const std::vector<Detection> merged = mergeDetections(detections, 0.70);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_FLOAT_EQ(merged[0].confidence, 0.90f);
+    EXPECT_FALSE(sameRect(merged[0].box, merged[1].box));
 }

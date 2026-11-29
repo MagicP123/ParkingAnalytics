@@ -150,26 +150,42 @@ cv::Point2f mapInputPointToSource(const cv::Point2f& point, const LetterboxParam
                        (point.y - static_cast<float>(params.padY)) / params.scale);
 }
 
-std::vector<cv::Rect> makeTiles(const cv::Size& imageSize, int rows, int cols, double overlap) {
-    std::vector<cv::Rect> tiles;
-    rows = std::max(1, rows);
-    cols = std::max(1, cols);
+std::vector<int> tileAxis(int size, int count, double overlap, int& tileSize) {
+    count = std::max(1, count);
     overlap = std::clamp(overlap, 0.0, 0.75);
 
-    const double rowDenominator = 1.0 - overlap * static_cast<double>(rows - 1);
-    const double colDenominator = 1.0 - overlap * static_cast<double>(cols - 1);
-    const int tileHeight = std::max(1, cvRound(imageSize.height / rowDenominator));
-    const int tileWidth = std::max(1, cvRound(imageSize.width / colDenominator));
+    if (count == 1 || size <= 1) {
+        tileSize = size;
+        return {0};
+    }
 
-    for (int row = 0; row < rows; ++row) {
-        const int y = rows == 1 ? 0 : cvRound(row * static_cast<double>(imageSize.height - tileHeight) / (rows - 1));
-        for (int col = 0; col < cols; ++col) {
-            const int x = cols == 1 ? 0 : cvRound(col * static_cast<double>(imageSize.width - tileWidth) / (cols - 1));
-            cv::Rect rect(x, y, tileWidth, tileHeight);
-            rect &= cv::Rect(0, 0, imageSize.width, imageSize.height);
-            if (!rect.empty()) {
-                tiles.push_back(rect);
-            }
+    const double denominator = static_cast<double>(count) - overlap * static_cast<double>(count - 1);
+    tileSize = std::min(size, std::max(1, cvRound(static_cast<double>(size) / denominator)));
+    if (tileSize >= size) {
+        tileSize = size - 1;
+    }
+
+    const int step = std::max(1, cvRound(static_cast<double>(tileSize) * (1.0 - overlap)));
+    const int lastStart = size - tileSize;
+    std::vector<int> starts;
+    starts.reserve(static_cast<std::size_t>(count));
+    for (int index = 0; index < count; ++index) {
+        starts.push_back(std::min(lastStart, cvRound(static_cast<double>(index) * step)));
+    }
+    return starts;
+}
+
+std::vector<cv::Rect> makeTiles(const cv::Size& imageSize, int rows, int cols, double overlap) {
+    int tileHeight = 0;
+    int tileWidth = 0;
+    const std::vector<int> ys = tileAxis(imageSize.height, rows, overlap, tileHeight);
+    const std::vector<int> xs = tileAxis(imageSize.width, cols, overlap, tileWidth);
+
+    std::vector<cv::Rect> tiles;
+    tiles.reserve(ys.size() * xs.size());
+    for (const int y : ys) {
+        for (const int x : xs) {
+            tiles.emplace_back(x, y, tileWidth, tileHeight);
         }
     }
     return tiles;

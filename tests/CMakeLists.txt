@@ -3,9 +3,11 @@ find_package(GTest REQUIRED)
 add_executable(parking_tests
   test_zones.cpp
   test_occupancy.cpp
+  test_tracking.cpp
   ../src/ZoneManager.cpp
   ../src/Config.cpp
   ../src/OccupancyAnalyzer.cpp
+  ../src/TrackTracker.cpp
   ../src/Visualizer.cpp
   ../src/VehicleDetector.cpp
 )

@@ -2,6 +2,7 @@
 
 #include "parking/ImageLoader.hpp"
 #include "parking/OccupancyAnalyzer.hpp"
+#include "parking/TrackTracker.hpp"
 #include "parking/VehicleDetector.hpp"
 #include "parking/Visualizer.hpp"
 
@@ -155,6 +156,16 @@ int Pipeline::run() {
     log("Model: " + detector.modelInfo());
     log("ONNX input size: " + std::to_string(detector.inputSize()));
 
+    TrackTracker tracker;
+    const TrackSettings& trackingSettings = tracker.settings();
+    std::ostringstream trackingInfo;
+    trackingInfo << "Tracking: min_iou=" << trackingSettings.minIoU
+                 << " max_center_factor=" << trackingSettings.maxCenterDistanceFactor
+                 << " max_size_ratio=" << trackingSettings.maxSizeRatio
+                 << " max_missed_frames=" << trackingSettings.maxMissedFrames
+                 << " max_time_gap_seconds=" << trackingSettings.maxTimeGapSeconds;
+    log(trackingInfo.str());
+
     std::ofstream detectionsCsv(config_.outputDir / "detections.csv", std::ios::trunc);
     detectionsCsv << "timestamp,filename,class_id,class_name,confidence,x,y,width,height,bottom_x,bottom_y\n";
 
@@ -166,9 +177,15 @@ int Pipeline::run() {
     }
     occupancyCsv << "\n";
 
+    std::ofstream tracksCsv(config_.outputDir / "tracks.csv", std::ios::trunc);
+    tracksCsv << "timestamp,filename,track_id,class_id,class_name,confidence,"
+                 "x,y,width,height,bottom_x,bottom_y,parking_zone,match_type,first_seen,last_seen\n";
+
     OccupancyAnalyzer analyzer;
     std::size_t processed = 0;
     std::size_t skipped = 0;
+    std::size_t trackedObservations = 0;
+    std::size_t matchedObservations = 0;
 
     for (std::size_t index = 0; index < images.size(); ++index) {
         const ImageEntry& entry = images[index];
@@ -205,6 +222,22 @@ int Pipeline::run() {
         }
         occupancyCsv << "\n";
 
+        const TrackFrameResult tracking = tracker.update(entry.filename, entry.timestamp, detections, result);
+        trackedObservations += tracking.records.size();
+        matchedObservations += static_cast<std::size_t>(tracking.matched);
+        for (const auto& record : tracking.records) {
+            tracksCsv << csvCell(record.timestamp) << "," << csvCell(record.filename) << ","
+                      << record.trackId << "," << record.detection.classId << ","
+                      << csvCell(className(record.detection.classId)) << ","
+                      << std::fixed << std::setprecision(4) << record.detection.confidence << ","
+                      << record.detection.box.x << "," << record.detection.box.y << ","
+                      << record.detection.box.width << "," << record.detection.box.height << ","
+                      << std::fixed << std::setprecision(2) << record.detection.bottomCenter.x << ","
+                      << record.detection.bottomCenter.y << "," << csvCell(record.zoneName) << ","
+                      << (record.matched ? "matched" : "new") << ","
+                      << csvCell(record.firstSeen) << "," << csvCell(record.lastSeen) << "\n";
+        }
+
         if (config_.preview.enabled && index % static_cast<std::size_t>(config_.preview.everyN) == 0) {
             const cv::Mat preview = Visualizer::draw(image, detections, config_.zones, result);
             const std::filesystem::path output =
@@ -220,7 +253,9 @@ int Pipeline::run() {
         log("[" + std::to_string(index + 1) + "/" + std::to_string(images.size()) + "] " + entry.filename +
             " parking=" + std::to_string(result.total) +
             " excluded=" + std::to_string(result.excluded) +
-            " outside=" + std::to_string(result.outside));
+            " outside=" + std::to_string(result.outside) +
+            " tracks_new=" + std::to_string(tracking.created) +
+            " tracks_matched=" + std::to_string(tracking.matched));
     }
 
     std::ostringstream summary;
@@ -253,6 +288,17 @@ int Pipeline::run() {
     summary << "    \"images_found\": " << images.size() << ",\n";
     summary << "    \"processed\": " << processed << ",\n";
     summary << "    \"skipped\": " << skipped << "\n";
+    summary << "  },\n";
+    summary << "  \"tracking\": {\n";
+    summary << "    \"tracks_created\": " << tracker.tracksCreated() << ",\n";
+    summary << "    \"active_tracks\": " << tracker.activeTrackCount() << ",\n";
+    summary << "    \"observations\": " << trackedObservations << ",\n";
+    summary << "    \"matched_observations\": " << matchedObservations << ",\n";
+    summary << "    \"min_iou\": " << trackingSettings.minIoU << ",\n";
+    summary << "    \"max_center_distance_factor\": " << trackingSettings.maxCenterDistanceFactor << ",\n";
+    summary << "    \"max_size_ratio\": " << trackingSettings.maxSizeRatio << ",\n";
+    summary << "    \"max_missed_frames\": " << trackingSettings.maxMissedFrames << ",\n";
+    summary << "    \"max_time_gap_seconds\": " << trackingSettings.maxTimeGapSeconds << "\n";
     summary << "  },\n";
     summary << "  \"zones\": [\n";
     for (std::size_t i = 0; i < config_.zones.size(); ++i) {

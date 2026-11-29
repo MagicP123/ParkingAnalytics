@@ -59,6 +59,7 @@ set(PARKING_SOURCES
   src/VehicleDetector.cpp
   src/ZoneManager.cpp
   src/OccupancyAnalyzer.cpp
+  src/TrackTracker.cpp
   src/Visualizer.cpp
   src/Pipeline.cpp
 )

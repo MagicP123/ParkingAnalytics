@@ -1,0 +1,10 @@
+build/
+data/output/
+*.obj
+*.exe
+*.dll
+*.pdb
+*.ilk
+*.log
+.DS_Store
+Thumbs.db

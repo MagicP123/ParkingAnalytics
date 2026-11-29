@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_INCLUDES OFF)
 
 if(MSVC)
   add_compile_options(/W4 /utf-8)
@@ -15,7 +17,8 @@ endif()
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs highgui)
 find_package(yaml-cpp REQUIRED)
 
-set(ONNXRUNTIME_ROOT "" CACHE PATH "Path to extracted ONNX Runtime package")
+set(ONNXRUNTIME_ROOT "" CACHE PATH
+  "Extracted Microsoft.ML.OnnxRuntime package; alternatively set the ONNXRUNTIME_ROOT environment variable")
 if(WIN32)
   find_path(ONNXRUNTIME_INCLUDE_DIR
     NAMES onnxruntime_c_api.h
@@ -23,6 +26,8 @@ if(WIN32)
       "${ONNXRUNTIME_ROOT}/build/native/include"
       "$ENV{ONNXRUNTIME_ROOT}/build/native/include"
       "${ONNXRUNTIME_ROOT}/include"
+      "$ENV{ONNXRUNTIME_ROOT}/include"
+    NO_DEFAULT_PATH
   )
   find_file(ONNXRUNTIME_DLL
     NAMES onnxruntime.dll
@@ -30,12 +35,19 @@ if(WIN32)
       "${ONNXRUNTIME_ROOT}/runtimes/win-x64/native"
       "$ENV{ONNXRUNTIME_ROOT}/runtimes/win-x64/native"
       "${ONNXRUNTIME_ROOT}/lib"
+      "$ENV{ONNXRUNTIME_ROOT}/lib"
+    NO_DEFAULT_PATH
   )
   if(NOT ONNXRUNTIME_INCLUDE_DIR OR NOT ONNXRUNTIME_DLL)
     message(FATAL_ERROR
-      "ONNX Runtime not found. Pass -DONNXRUNTIME_ROOT=<extracted package directory>. "
-      "Expected headers in build/native/include and onnxruntime.dll in runtimes/win-x64/native.")
+      "ONNX Runtime not found. Set -DONNXRUNTIME_ROOT=<extracted package directory> "
+      "or the ONNXRUNTIME_ROOT environment variable. Expected "
+      "<root>/build/native/include/onnxruntime_c_api.h and "
+      "<root>/runtimes/win-x64/native/onnxruntime.dll. "
+      "Current root: '${ONNXRUNTIME_ROOT}'.")
   endif()
+  message(STATUS "ONNX Runtime headers: ${ONNXRUNTIME_INCLUDE_DIR}")
+  message(STATUS "ONNX Runtime DLL: ${ONNXRUNTIME_DLL}")
 else()
   message(FATAL_ERROR "This project currently targets Windows with ONNX Runtime CPU x64.")
 endif()

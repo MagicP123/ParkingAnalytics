@@ -2,6 +2,7 @@
 
 #include "parking/OccupancyAnalyzer.hpp"
 #include "parking/VehicleDetector.hpp"
+#include "parking/Visualizer.hpp"
 
 #include <opencv2/core.hpp>
 
@@ -140,4 +141,64 @@ TEST(VehicleDetectorHelpersTest, MergeWorksAfterTileOffset) {
     ASSERT_EQ(merged.size(), 2u);
     EXPECT_FLOAT_EQ(merged[0].confidence, 0.90f);
     EXPECT_FALSE(sameRect(merged[0].box, merged[1].box));
+}
+
+TEST(OccupancyAnalyzerTest, StoresAssignmentForEachDetection) {
+    Zone parkingZone;
+    parkingZone.name = "main";
+    parkingZone.type = ZoneType::Parking;
+    parkingZone.points = {
+        cv::Point2f(0.0f, 0.0f), cv::Point2f(1.0f, 0.0f),
+        cv::Point2f(1.0f, 1.0f), cv::Point2f(0.0f, 1.0f)
+    };
+
+    Zone excludeZone;
+    excludeZone.name = "road";
+    excludeZone.type = ZoneType::Exclude;
+    excludeZone.points = {
+        cv::Point2f(0.7f, 0.0f), cv::Point2f(0.9f, 0.0f),
+        cv::Point2f(0.9f, 1.0f), cv::Point2f(0.7f, 1.0f)
+    };
+
+    const std::vector<Detection> detections = {
+        makeDetection(100, 100, 50, 100, 2, 0.9f),
+        makeDetection(800, 100, 50, 100, 2, 0.8f),
+        makeDetection(1100, 100, 50, 100, 2, 0.7f)
+    };
+
+    const FrameResult result = OccupancyAnalyzer().analyze("test.jpg", "20260101_120000", detections,
+                                                           {parkingZone, excludeZone}, cv::Size(1000, 500));
+    ASSERT_EQ(result.assignments.size(), detections.size());
+    EXPECT_EQ(result.assignments[0].hit, ZoneHit::Parking);
+    EXPECT_EQ(result.assignments[0].zoneName, "main");
+    EXPECT_EQ(result.assignments[1].hit, ZoneHit::Exclude);
+    EXPECT_EQ(result.assignments[1].zoneName, "road");
+    EXPECT_EQ(result.assignments[2].hit, ZoneHit::Outside);
+}
+
+TEST(VisualizerTest, BboxColorFollowsZoneAssignment) {
+    const cv::Mat image(200, 200, CV_8UC3, cv::Scalar(255, 255, 255));
+    const Detection detection = makeDetection(50, 80, 40, 20, 2, 0.9f);
+
+    auto pixelFor = [&](ZoneHit hit) {
+        FrameResult result;
+        result.assignments.push_back({hit, ""});
+        const cv::Mat rendered = Visualizer::draw(image, {detection}, {}, result);
+        return rendered.at<cv::Vec3b>(81, 55);
+    };
+
+    const cv::Vec3b parking = pixelFor(ZoneHit::Parking);
+    EXPECT_NEAR(static_cast<int>(parking[0]), 60, 10);
+    EXPECT_NEAR(static_cast<int>(parking[1]), 220, 10);
+    EXPECT_NEAR(static_cast<int>(parking[2]), 80, 10);
+
+    const cv::Vec3b exclude = pixelFor(ZoneHit::Exclude);
+    EXPECT_NEAR(static_cast<int>(exclude[0]), 60, 10);
+    EXPECT_NEAR(static_cast<int>(exclude[1]), 60, 10);
+    EXPECT_NEAR(static_cast<int>(exclude[2]), 240, 10);
+
+    const cv::Vec3b outside = pixelFor(ZoneHit::Outside);
+    EXPECT_NEAR(static_cast<int>(outside[0]), 160, 10);
+    EXPECT_NEAR(static_cast<int>(outside[1]), 160, 10);
+    EXPECT_NEAR(static_cast<int>(outside[2]), 160, 10);
 }

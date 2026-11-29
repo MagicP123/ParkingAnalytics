@@ -15,6 +15,18 @@ void putLabel(cv::Mat& image, const std::string& text, const cv::Point& origin,
     cv::putText(image, text, origin, cv::FONT_HERSHEY_SIMPLEX, scale, color, 1, cv::LINE_AA);
 }
 
+cv::Scalar detectionColor(ZoneHit hit) {
+    switch (hit) {
+        case ZoneHit::Parking:
+            return cv::Scalar(60, 220, 80);
+        case ZoneHit::Exclude:
+            return cv::Scalar(60, 60, 240);
+        case ZoneHit::Outside:
+        default:
+            return cv::Scalar(160, 160, 160);
+    }
+}
+
 }
 
 cv::Mat Visualizer::draw(const cv::Mat& image,
@@ -46,11 +58,11 @@ cv::Mat Visualizer::draw(const cv::Mat& image,
         putLabel(canvas, zone.name + " " + ZoneManager::typeToString(zone.type), points.front(), color, 0.55);
     }
 
-    for (const auto& detection : detections) {
-        const cv::Scalar color = detection.classId == 2
-                                     ? cv::Scalar(40, 220, 250)
-                                     : cv::Scalar(40, 160, 250);
-        cv::rectangle(canvas, detection.box, color, 2, cv::LINE_AA);
+    for (std::size_t index = 0; index < detections.size(); ++index) {
+        const Detection& detection = detections[index];
+        const ZoneHit hit = index < result.assignments.size() ? result.assignments[index].hit : ZoneHit::Outside;
+        const cv::Scalar color = detectionColor(hit);
+        cv::rectangle(canvas, detection.box, color, 2, cv::LINE_8);
         std::ostringstream label;
         label << className(detection.classId) << " " << std::fixed << std::setprecision(2)
               << detection.confidence;

@@ -14,6 +14,7 @@ struct FrameResult {
     std::string timestamp;
     std::string filename;
     std::map<std::string, int> parkingCounts;
+    std::vector<ZoneAssignment> assignments;
     int total = 0;
     int excluded = 0;
     int outside = 0;

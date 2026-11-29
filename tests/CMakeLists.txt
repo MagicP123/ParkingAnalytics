@@ -6,6 +6,7 @@ add_executable(parking_tests
   ../src/ZoneManager.cpp
   ../src/Config.cpp
   ../src/OccupancyAnalyzer.cpp
+  ../src/Visualizer.cpp
   ../src/VehicleDetector.cpp
 )
 

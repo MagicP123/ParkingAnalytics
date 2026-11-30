@@ -8,3 +8,6 @@ data/output/
 *.log
 .DS_Store
 Thumbs.db
+training/images/
+training/labels/
+training/runs/

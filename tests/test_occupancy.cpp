@@ -143,6 +143,19 @@ TEST(VehicleDetectorHelpersTest, MergeWorksAfterTileOffset) {
     EXPECT_FALSE(sameRect(merged[0].box, merged[1].box));
 }
 
+TEST(VehicleDetectorHelpersTest, MergeHandlesClippedDuplicatesWithoutMergingNeighbors) {
+    std::vector<Detection> detections = {
+        makeDetection(0, 0, 20, 40, 2, 0.90f),
+        makeDetection(0, 0, 40, 40, 2, 0.80f),
+        makeDetection(20, 0, 40, 40, 2, 0.70f)
+    };
+
+    const std::vector<Detection> merged = mergeDetections(detections, 0.50);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_FLOAT_EQ(merged[0].confidence, 0.90f);
+    EXPECT_FLOAT_EQ(merged[1].confidence, 0.70f);
+}
+
 TEST(OccupancyAnalyzerTest, StoresAssignmentForEachDetection) {
     Zone parkingZone;
     parkingZone.name = "main";

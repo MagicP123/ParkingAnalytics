@@ -71,7 +71,19 @@ bool isSameObject(const Detection& a, const Detection& b, double mergeIou) {
     if (a.classId != b.classId) {
         return false;
     }
-    if (intersectionOverUnion(a.box, b.box) < static_cast<float>(mergeIou)) {
+
+    const cv::Rect intersection = a.box & b.box;
+    if (intersection.empty()) {
+        return false;
+    }
+
+    const float areaA = static_cast<float>(a.box.area());
+    const float areaB = static_cast<float>(b.box.area());
+    const float areaIntersection = static_cast<float>(intersection.area());
+    const float unionArea = areaA + areaB - areaIntersection;
+    const float iou = unionArea > 0.0f ? areaIntersection / unionArea : 0.0f;
+    const float containment = areaIntersection / std::min(areaA, areaB);
+    if (std::max(iou, containment) < static_cast<float>(mergeIou)) {
         return false;
     }
 
@@ -80,8 +92,32 @@ bool isSameObject(const Detection& a, const Detection& b, double mergeIou) {
     const cv::Point2f centerB(static_cast<float>(b.box.x) + b.box.width / 2.0f,
                               static_cast<float>(b.box.y) + b.box.height / 2.0f);
     const float distance = std::hypot(centerA.x - centerB.x, centerA.y - centerB.y);
-    const float limit = 0.25f * std::max(static_cast<float>(a.box.width), static_cast<float>(a.box.height));
-    return distance <= limit;
+    const float maxSide = std::max({static_cast<float>(a.box.width), static_cast<float>(a.box.height),
+                                    static_cast<float>(b.box.width), static_cast<float>(b.box.height)});
+    if (distance > 0.35f * maxSide) {
+        return false;
+    }
+
+    const float widthRatio = static_cast<float>(std::max(a.box.width, b.box.width)) /
+                             static_cast<float>(std::max(1, std::min(a.box.width, b.box.width)));
+    const float heightRatio = static_cast<float>(std::max(a.box.height, b.box.height)) /
+                              static_cast<float>(std::max(1, std::min(a.box.height, b.box.height)));
+    return std::max(widthRatio, heightRatio) <= 2.0f;
+}
+
+bool nmsCanSuppress(const Detection& a, const Detection& b) {
+    if (a.classId != b.classId) {
+        return false;
+    }
+
+    const cv::Point2f centerA(static_cast<float>(a.box.x) + a.box.width / 2.0f,
+                              static_cast<float>(a.box.y) + a.box.height / 2.0f);
+    const cv::Point2f centerB(static_cast<float>(b.box.x) + b.box.width / 2.0f,
+                              static_cast<float>(b.box.y) + b.box.height / 2.0f);
+    const float distance = std::hypot(centerA.x - centerB.x, centerA.y - centerB.y);
+    const float maxSide = std::max({static_cast<float>(a.box.width), static_cast<float>(a.box.height),
+                                    static_cast<float>(b.box.width), static_cast<float>(b.box.height)});
+    return distance <= 0.50f * maxSide;
 }
 
 std::vector<int64_t> tensorDimensions(const OrtApi* api, const OrtTensorTypeAndShapeInfo* info) {
@@ -471,7 +507,8 @@ struct VehicleDetector::Impl {
                 if (suppressed[j] || candidates[i].classId != candidates[j].classId) {
                     continue;
                 }
-                if (intersectionOverUnion(candidates[i].box, candidates[j].box) >= settings.iou) {
+                if (nmsCanSuppress(candidates[i], candidates[j]) &&
+                    intersectionOverUnion(candidates[i].box, candidates[j].box) >= settings.iou) {
                     suppressed[j] = true;
                 }
             }

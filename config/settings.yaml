@@ -1,19 +1,19 @@
 paths:
-  model: models/yolov8.onnx
+  model: models/yolov8s_960.onnx
   images: data/input
   output: data/output
 detector:
-  confidence: 0.25
-  imgsz: 640
-  iou: 0.45
+  confidence: 0.55
+  imgsz: 960
+  iou: 0.20
   device: cpu
   classes: [2, 3, 5, 7]
   mode: tiling
   tiling:
-    rows: 2
-    cols: 2
+    rows: 4
+    cols: 4
     overlap: 0.25
-    merge_iou: 0.70
+    merge_iou: 0.50
 preview:
   enabled: true
   every_n: 1

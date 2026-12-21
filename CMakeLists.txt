@@ -7,6 +7,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(CMAKE_CXX_USE_RESPONSE_FILE_FOR_INCLUDES OFF)
+set(CMAKE_AUTOMOC ON)
 
 if(MSVC)
   add_compile_options(/W4 /utf-8)
@@ -16,6 +17,8 @@ endif()
 
 find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs highgui)
 find_package(yaml-cpp REQUIRED)
+find_package(SQLite3 REQUIRED)
+find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
 set(ONNXRUNTIME_ROOT "" CACHE PATH
   "Extracted Microsoft.ML.OnnxRuntime package; alternatively set the ONNXRUNTIME_ROOT environment variable")
@@ -52,39 +55,89 @@ else()
   message(FATAL_ERROR "This project currently targets Windows with ONNX Runtime CPU x64.")
 endif()
 
-set(PARKING_SOURCES
-  src/main.cpp
+set(PARKING_CORE_SOURCES
   src/Config.cpp
+  src/AppSettings.cpp
+  src/TimeUtils.cpp
+  src/Sha256.cpp
+  src/Database.cpp
+  src/HistoryImport.cpp
   src/ImageLoader.cpp
   src/VehicleDetector.cpp
   src/ZoneManager.cpp
   src/OccupancyAnalyzer.cpp
   src/TrackTracker.cpp
   src/Visualizer.cpp
+  src/BatchProcessor.cpp
+  src/Analytics.cpp
+  src/Forecast.cpp
   src/Pipeline.cpp
 )
 
-add_executable(parking_analytics ${PARKING_SOURCES})
+add_library(parking_core STATIC ${PARKING_CORE_SOURCES})
 
-target_include_directories(parking_analytics PRIVATE
+target_include_directories(parking_core PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/include"
   ${OpenCV_INCLUDE_DIRS}
+)
+
+target_include_directories(parking_core PRIVATE
   "${ONNXRUNTIME_INCLUDE_DIR}"
 )
 
-target_link_libraries(parking_analytics PRIVATE ${OpenCV_LIBS} yaml-cpp)
+target_link_libraries(parking_core PUBLIC
+  ${OpenCV_LIBS}
+  yaml-cpp
+  SQLite3::SQLite3
+)
 
 if(WIN32)
-  foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
-    set_target_properties(parking_analytics PROPERTIES
-      RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin")
+  target_link_libraries(parking_core PUBLIC bcrypt)
+endif()
+
+set(PARKING_UI_SOURCES
+  src/ui/Charts.cpp
+  src/ui/Widgets.cpp
+  src/ui/MainWindow.cpp
+  src/ui/OverviewTab.cpp
+  src/ui/HistoryTab.cpp
+  src/ui/ProcessingTab.cpp
+  src/ui/ForecastTab.cpp
+  include/parking/ui/MainWindow.hpp
+  include/parking/ui/Tabs.hpp
+  include/parking/ui/Charts.hpp
+  include/parking/ui/Widgets.hpp
+)
+
+add_library(parking_ui STATIC ${PARKING_UI_SOURCES})
+target_include_directories(parking_ui PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+target_link_libraries(parking_ui PUBLIC
+  parking_core
+  Qt6::Widgets
+)
+
+add_executable(parking_analytics src/main.cpp)
+target_link_libraries(parking_analytics PRIVATE parking_ui Qt6::Widgets)
+set_target_properties(parking_analytics PROPERTIES WIN32_EXECUTABLE TRUE)
+
+add_executable(parking_analytics_cli src/cli_main.cpp)
+target_link_libraries(parking_analytics_cli PRIVATE parking_core)
+
+if(WIN32)
+  foreach(target parking_analytics parking_analytics_cli)
+    foreach(config DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+      set_target_properties(${target} PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_${config} "${CMAKE_BINARY_DIR}/bin")
+    endforeach()
+    add_custom_command(TARGET ${target} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "${ONNXRUNTIME_DLL}"
+              "$<TARGET_FILE_DIR:${target}>/onnxruntime.dll"
+      COMMENT "Copying onnxruntime.dll next to ${target}"
+    )
   endforeach()
-  add_custom_command(TARGET parking_analytics POST_BUILD
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-            "${ONNXRUNTIME_DLL}"
-            "$<TARGET_FILE_DIR:parking_analytics>/onnxruntime.dll"
-    COMMENT "Copying onnxruntime.dll next to the executable"
-  )
 endif()
 
 enable_testing()

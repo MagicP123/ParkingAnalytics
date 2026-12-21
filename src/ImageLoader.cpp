@@ -1,14 +1,19 @@
 #include "parking/ImageLoader.hpp"
 
+#include "parking/TimeUtils.hpp"
+
 #include <opencv2/imgcodecs.hpp>
 
 #include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <ctime>
+#include <fstream>
 #include <iomanip>
-#include <regex>
+#include <iterator>
 #include <sstream>
+#include <stdexcept>
+#include <vector>
 
 namespace parking {
 namespace {
@@ -60,15 +65,26 @@ std::vector<ImageEntry> ImageLoader::list() const {
         ImageEntry entry;
         entry.path = it->path();
         entry.filename = it->path().filename().string();
-        entry.timestamp = timestamp(it->path());
+        if (const auto capture = parseCaptureTime(entry.filename)) {
+            entry.captureTime = *capture;
+            entry.timestamp = formatCompact(*capture);
+        } else {
+            entry.timestamp = timestamp(it->path());
+            if (const auto fallback = parseTimestampText(entry.timestamp)) {
+                entry.captureTime = *fallback;
+            }
+        }
         entries.push_back(entry);
     }
 
     std::sort(entries.begin(), entries.end(), [](const ImageEntry& a, const ImageEntry& b) {
+        if (a.captureTime != b.captureTime) {
+            return a.captureTime < b.captureTime;
+        }
         if (a.timestamp != b.timestamp) {
             return a.timestamp < b.timestamp;
         }
-        return a.path.string() < b.path.string();
+        return a.path.u8string() < b.path.u8string();
     });
 
     if (maxImages_ > 0 && entries.size() > maxImages_) {
@@ -78,27 +94,29 @@ std::vector<ImageEntry> ImageLoader::list() const {
 }
 
 bool ImageLoader::load(const std::filesystem::path& path, cv::Mat& image) {
-    image = cv::imread(path.string(), cv::IMREAD_COLOR);
+    image.release();
+    std::ifstream input(path, std::ios::binary);
+    if (!input) {
+        return false;
+    }
+    const std::vector<uchar> bytes((std::istreambuf_iterator<char>(input)),
+                                   std::istreambuf_iterator<char>());
+    if (bytes.empty()) {
+        return false;
+    }
+    try {
+        image = cv::imdecode(bytes, cv::IMREAD_COLOR);
+    } catch (const cv::Exception&) {
+        image.release();
+        return false;
+    }
     return !image.empty();
 }
 
 std::string ImageLoader::timestamp(const std::filesystem::path& path) {
     const std::string filename = path.filename().string();
-
-    static const std::regex datePattern(R"((\d{4})[-_.]?(\d{2})[-_.]?(\d{2}))");
-    static const std::regex timePattern(R"(\d{2}(?!\d))");
-
-    std::smatch dateMatch;
-    if (std::regex_search(filename, dateMatch, datePattern)) {
-        const std::string tail = filename.substr(dateMatch.position() + dateMatch.length());
-        std::vector<std::string> parts;
-        for (std::sregex_iterator it(tail.begin(), tail.end(), timePattern), end; it != end && parts.size() < 3; ++it) {
-            parts.push_back(it->str());
-        }
-        if (parts.size() == 3) {
-            return dateMatch[1].str() + dateMatch[2].str() + dateMatch[3].str() + "_" +
-                   parts[0] + parts[1] + parts[2];
-        }
+    if (const auto capture = parseCaptureTime(filename)) {
+        return formatCompact(*capture);
     }
 
     std::error_code error;

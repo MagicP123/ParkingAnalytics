@@ -1,5 +1,10 @@
 build/
+/CMakeFiles/
+/runs/
 data/output/
+data/runs/
+data/parking.db
+data/parking.db-*
 *.obj
 *.exe
 *.dll

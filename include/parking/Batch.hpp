@@ -1,0 +1,82 @@
+#ifndef PARKING_BATCH_HPP
+#define PARKING_BATCH_HPP
+
+#include "parking/Config.hpp"
+
+#include <atomic>
+#include <ctime>
+#include <filesystem>
+#include <functional>
+#include <map>
+#include <string>
+#include <vector>
+
+namespace parking {
+
+struct FrameRecord {
+    std::string imageName;
+    std::string imagePath;
+    std::string capturedAt;
+    std::time_t capturedEpoch = 0;
+    int total = 0;
+    int excluded = 0;
+    int outside = 0;
+    std::map<std::string, int> zoneCounts;
+    double meanConfidence = 0.0;
+    double lowConfidenceRatio = 0.0;
+    std::string qualityFlags;
+};
+
+struct BatchProgress {
+    int current = 0;
+    int total = 0;
+    std::string filename;
+    int cars = 0;
+    int tracksCreated = 0;
+    int tracksMatched = 0;
+};
+
+struct BatchOptions {
+    std::filesystem::path imagesDir;
+    std::filesystem::path outputDir;
+    std::string runId;
+    bool previewEnabled = true;
+    int previewEveryN = 1;
+    int lowConfidenceThreshold = 0.5;
+    double lowConfidenceRatio = 0.3;
+    std::function<void(const BatchProgress&)> progress;
+    std::function<void(const std::string&)> log;
+    std::atomic<bool>* cancel = nullptr;
+};
+
+struct BatchResult {
+    bool success = false;
+    bool cancelled = false;
+    std::string error;
+    std::string runId;
+    std::filesystem::path outputDir;
+    std::filesystem::path logPath;
+    std::string modelInfo;
+    int inputSize = 0;
+    int imagesFound = 0;
+    int processed = 0;
+    int skipped = 0;
+    int tracksCreated = 0;
+    int activeTracks = 0;
+    int trackedObservations = 0;
+    int matchedObservations = 0;
+    double elapsedSeconds = 0.0;
+    std::vector<FrameRecord> frames;
+    std::vector<std::string> errors;
+    std::vector<std::string> previewFiles;
+};
+
+class BatchProcessor {
+public:
+    static BatchResult run(AppConfig config, const BatchOptions& options);
+    static std::string makeRunId();
+};
+
+}  // namespace parking
+
+#endif

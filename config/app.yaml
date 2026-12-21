@@ -1,0 +1,32 @@
+# Настройки приложения ParkingAnalytics (GUI, хранение, аналитика, прогноз).
+# Конфигурация детектора и зон остаётся в config/settings.yaml и не изменяется
+# этим файлом.
+
+database: data/parking.db
+detector_config: config/settings.yaml
+
+capacity:
+  # Ёмкость не задана в исходных данных. 112 — оценка по историческому максимуму
+  # 109 автомобилей и разрезу зон; при необходимости измените значения.
+  total: 112
+  zones:
+    zone_1: 94
+    zone_2: 18
+
+quality:
+  low_confidence: 0.5
+  low_confidence_ratio: 0.3
+  detector_note: >-
+    Счётчики получены детектором, а не эталонной разметкой. На проверочной
+    выборке F1 около 0.88, recall около 0.81: возможна недооценка числа
+    автомобилей, особенно ночью и на снегу. Заполняемость рассчитана от
+    настроенной ёмкости.
+
+forecasting:
+  bin_minutes: 10
+  seasonal_period: 144
+  min_history_bins: 216
+  max_horizon_days: 14
+  short_horizon_hours: 4
+  backtest_step_minutes: 60
+  sarima_enabled: true

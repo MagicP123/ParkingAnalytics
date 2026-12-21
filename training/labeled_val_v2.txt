@@ -1,0 +1,10 @@
+./dataset_v2/images/val/2026-11-17_001_05_38_06.jpg
+./dataset_v2/images/val/2026-11-17_001_10_09_09.jpg
+./dataset_v2/images/val/2026-11-17_001_15_21_13.jpg
+./dataset_v2/images/val/2026-11-17_001_15_23_13.jpg
+./dataset_v2/images/val/2026-11-17_001_15_27_13.jpg
+./dataset_v2/images/val/2026-11-17_001_15_46_13.jpg
+./dataset_v2/images/val/2026-11-17_001_20_24_15.jpg
+./dataset_v2/images/val/2026-12-03_001_06_23_40.jpg
+./dataset_v2/images/val/2026-12-03_001_11_51_44.jpg
+./dataset_v2/images/val/2026-12-03_001_16_34_46.jpg

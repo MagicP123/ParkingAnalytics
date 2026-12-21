@@ -4,6 +4,7 @@
 #include <opencv2/core.hpp>
 
 #include <cstddef>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@ struct ImageEntry {
     std::filesystem::path path;
     std::string filename;
     std::string timestamp;
+    std::time_t captureTime = 0;
 };
 
 class ImageLoader {

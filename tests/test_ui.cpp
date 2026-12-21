@@ -10,6 +10,7 @@
 #include "parking/ui/Widgets.hpp"
 
 #include <QApplication>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDateEdit>
 #include <QDateTimeEdit>
@@ -344,7 +345,9 @@ zones: []
         app.processEvents();
         auto* processingSummary = findByAccessibleName<QLabel>(window, "processing.summary");
         auto* processingFolder = findByAccessibleName<QLineEdit>(window, "processing.folder");
+        auto* processingForce = findByAccessibleName<QCheckBox>(window, "processing.force");
         CHECK(processingSummary != nullptr && processingFolder != nullptr);
+        CHECK(processingForce != nullptr && !processingForce->isChecked());
         if (processingFolder != nullptr) {
             CHECK(processingFolder->text().contains(QStringLiteral("data/input")) ||
                   processingFolder->text().contains(QStringLiteral("data\\input")));

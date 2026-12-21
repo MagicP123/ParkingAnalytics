@@ -5,7 +5,9 @@
 #include "parking/TimeUtils.hpp"
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -133,6 +135,142 @@ TEST(Database, ObservationUpsertIsIdempotentAndVersioned) {
     std::string report;
     EXPECT_TRUE(db.checkIntegrity(report));
     EXPECT_EQ(report, "ok");
+}
+
+TEST(Database, ProcessedHashesAreScopedByDetectorVersionAndMode) {
+    TempDir temp("hashes");
+    parking::Database db(temp.path / "parking.db");
+
+    parking::DetectorVersion version1;
+    version1.name = "v1";
+    version1.path = "v1.onnx";
+    version1.sha256 = parking::sha256Bytes("v1");
+    version1.paramsJson = "{\"mode\":\"whole\"}";
+    const int v1 = db.upsertDetectorVersion(version1);
+
+    parking::DetectorVersion version2 = version1;
+    version2.name = "v2";
+    version2.sha256 = parking::sha256Bytes("v2");
+    version2.paramsJson = "{\"mode\":\"tiling\"}";
+    const int v2 = db.upsertDetectorVersion(version2);
+
+    parking::BatchRecord batch;
+    batch.sourceDir = "input";
+    batch.outputDir = "output";
+    batch.detectorVersionId = v1;
+    const int batchId = db.beginBatch(batch);
+
+    const std::time_t t = parking::makeLocalTime(2026, 11, 16, 10, 0, 0);
+    auto observationA = makeObservation("a.jpg", t, 5, 4, 1);
+    observationA.imageSha256 = "HASH_A";
+    observationA.processingMode = "whole";
+    db.upsertObservation(observationA, batchId, v1);
+
+    auto observationB = makeObservation("b.jpg", t, 6, 5, 1);
+    observationB.imageSha256 = "HASH_B";
+    observationB.processingMode = "whole";
+    db.upsertObservation(observationB, batchId, v1);
+
+    // An old row without a hash must not be returned by the skip registry.
+    db.upsertObservation(makeObservation("legacy.jpg", t, 7, 6, 1), batchId, v1);
+
+    auto observationV2 = makeObservation("renamed_a.jpg", t, 5, 4, 1);
+    observationV2.imageSha256 = "HASH_A";
+    observationV2.processingMode = "tiling";
+    db.upsertObservation(observationV2, batchId, v2);
+
+    const auto hashesV1 = db.processedImageHashes(v1);
+    ASSERT_EQ(hashesV1.size(), 2u);
+    EXPECT_NE(std::find(hashesV1.begin(), hashesV1.end(), "HASH_A"), hashesV1.end());
+    EXPECT_NE(std::find(hashesV1.begin(), hashesV1.end(), "HASH_B"), hashesV1.end());
+
+    const auto hashesV2 = db.processedImageHashes(v2);
+    ASSERT_EQ(hashesV2.size(), 1u);
+    EXPECT_EQ(hashesV2[0], "HASH_A");
+
+    const auto storedVersion = db.detectorVersionBySha(version2.sha256);
+    ASSERT_TRUE(storedVersion.has_value());
+    EXPECT_EQ(storedVersion->id, v2);
+    EXPECT_FALSE(db.detectorVersionBySha("missing").has_value());
+
+    const auto rows = db.observationsForVersion(v1);
+    ASSERT_EQ(rows.size(), 3u);
+    EXPECT_EQ(rows[0].imageSha256, "HASH_A");
+    EXPECT_EQ(rows[0].processingMode, "whole");
+}
+
+TEST(Database, MigratesOldObservationsTableWithHashColumns) {
+    TempDir temp("migration");
+    const std::filesystem::path dbPath = temp.path / "parking.db";
+    {
+        sqlite3* raw = nullptr;
+        ASSERT_EQ(sqlite3_open(dbPath.u8string().c_str(), &raw), SQLITE_OK);
+        const char* oldSchema = R"SQL(
+CREATE TABLE detector_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    path TEXT NOT NULL,
+    sha256 TEXT NOT NULL UNIQUE,
+    params_json TEXT NOT NULL DEFAULT '',
+    quality_note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE observations (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id INTEGER,
+    detector_version_id INTEGER NOT NULL,
+    image_name TEXT NOT NULL,
+    image_path TEXT NOT NULL,
+    captured_at TEXT NOT NULL,
+    captured_epoch INTEGER NOT NULL,
+    total INTEGER NOT NULL,
+    excluded INTEGER NOT NULL DEFAULT 0,
+    outside INTEGER NOT NULL DEFAULT 0,
+    mean_confidence REAL NOT NULL DEFAULT 0,
+    low_confidence_ratio REAL NOT NULL DEFAULT 0,
+    quality_flags TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    UNIQUE(image_name, captured_epoch, detector_version_id)
+);
+INSERT INTO detector_versions(id, name, path, sha256, params_json, quality_note, created_at)
+VALUES (1, 'old', 'old.onnx', 'old-sha', '', '', '2026-01-01 00:00:00');
+INSERT INTO observations(batch_id, detector_version_id, image_name, image_path, captured_at,
+                         captured_epoch, total, excluded, outside, mean_confidence,
+                         low_confidence_ratio, quality_flags, created_at)
+VALUES (NULL, 1, 'old.jpg', 'old.jpg', '2026-11-16 10:00:00', 1792130400, 5, 0, 0, 0.8, 0,
+        '', '2026-01-01 00:00:00');
+)SQL";
+        char* error = nullptr;
+        const int code = sqlite3_exec(raw, oldSchema, nullptr, nullptr, &error);
+        const std::string message = error != nullptr ? error : "";
+        if (error != nullptr) {
+            sqlite3_free(error);
+        }
+        ASSERT_EQ(code, SQLITE_OK) << message;
+        sqlite3_close(raw);
+    }
+
+    parking::Database db(dbPath);
+    const auto before = db.observationsForVersion(1);
+    ASSERT_EQ(before.size(), 1u);
+    EXPECT_TRUE(before[0].imageSha256.empty());
+    EXPECT_TRUE(before[0].processingMode.empty());
+    EXPECT_TRUE(db.processedImageHashes(1).empty());
+
+    parking::BatchRecord batch;
+    batch.sourceDir = "old";
+    batch.outputDir = "old";
+    batch.detectorVersionId = 1;
+    const int batchId = db.beginBatch(batch);
+
+    auto observation = before[0];
+    observation.imageSha256 = "MIGRATED_HASH";
+    observation.processingMode = "whole";
+    db.upsertObservation(observation, batchId, 1);
+    const auto hashes = db.processedImageHashes(1);
+    ASSERT_EQ(hashes.size(), 1u);
+    EXPECT_EQ(hashes[0], "MIGRATED_HASH");
+    EXPECT_EQ(db.observationsForVersion(1)[0].processingMode, "whole");
 }
 
 TEST(Database, ImportOccupancyCsvIsIdempotent) {

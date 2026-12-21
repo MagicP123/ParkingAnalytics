@@ -138,6 +138,8 @@ FrameObservation readObservation(const Statement& stmt, sqlite3* db) {
     observation.meanConfidence = stmt.columnDouble(10);
     observation.lowConfidenceRatio = stmt.columnDouble(11);
     observation.qualityFlags = stmt.columnText(12);
+    observation.imageSha256 = stmt.columnText(13);
+    observation.processingMode = stmt.columnText(14);
     observation.zoneCounts = loadZoneCounts(db, observation.id);
     return observation;
 }
@@ -145,7 +147,8 @@ FrameObservation readObservation(const Statement& stmt, sqlite3* db) {
 const char* kObservationColumns =
     "o.id, o.batch_id, o.detector_version_id, o.image_name, o.image_path, "
     "o.captured_at, o.captured_epoch, o.total, o.excluded, o.outside, "
-    "o.mean_confidence, o.low_confidence_ratio, o.quality_flags";
+    "o.mean_confidence, o.low_confidence_ratio, o.quality_flags, "
+    "o.image_sha256, o.processing_mode";
 
 }  // namespace
 
@@ -246,6 +249,8 @@ CREATE TABLE IF NOT EXISTS observations (
     mean_confidence REAL NOT NULL DEFAULT 0,
     low_confidence_ratio REAL NOT NULL DEFAULT 0,
     quality_flags TEXT NOT NULL DEFAULT '',
+    image_sha256 TEXT NOT NULL DEFAULT '',
+    processing_mode TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     UNIQUE(image_name, captured_epoch, detector_version_id)
 );
@@ -282,8 +287,27 @@ CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
-PRAGMA user_version = 1;
 )SQL");
+
+    // Migration for databases created before SHA-256 based reprocessing
+    // protection was added. Existing rows keep empty values and will be
+    // processed once, after which their hashes are stored.
+    auto ensureColumn = [&](const std::string& table, const std::string& column,
+                            const std::string& definition) {
+        Statement info(handleOrThrow(), "PRAGMA table_info(" + table + ");");
+        while (info.stepRow()) {
+            if (info.columnText(1) == column) {
+                return;
+            }
+        }
+        exec("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition + ";");
+    };
+    ensureColumn("observations", "image_sha256", "TEXT NOT NULL DEFAULT ''");
+    ensureColumn("observations", "processing_mode", "TEXT NOT NULL DEFAULT ''");
+
+    exec("CREATE INDEX IF NOT EXISTS idx_observations_sha_version "
+         "ON observations(image_sha256, detector_version_id);");
+    exec("PRAGMA user_version = 2;");
 }
 
 int Database::upsertDetectorVersion(const DetectorVersion& version) {
@@ -339,6 +363,28 @@ std::optional<DetectorVersion> Database::detectorVersion(int id) const {
                    "SELECT id, name, path, sha256, params_json, quality_note, created_at "
                    "FROM detector_versions WHERE id = ?;");
     stmt.bindInt(1, id);
+    if (!stmt.stepRow()) {
+        return std::nullopt;
+    }
+    DetectorVersion item;
+    item.id = stmt.columnInt(0);
+    item.name = stmt.columnText(1);
+    item.path = stmt.columnText(2);
+    item.sha256 = stmt.columnText(3);
+    item.paramsJson = stmt.columnText(4);
+    item.qualityNote = stmt.columnText(5);
+    item.createdAt = stmt.columnText(6);
+    return item;
+}
+
+std::optional<DetectorVersion> Database::detectorVersionBySha(const std::string& sha256) const {
+    if (sha256.empty()) {
+        return std::nullopt;
+    }
+    Statement stmt(handleOrThrow(),
+                   "SELECT id, name, path, sha256, params_json, quality_note, created_at "
+                   "FROM detector_versions WHERE sha256 = ?;");
+    stmt.bindText(1, sha256);
     if (!stmt.stepRow()) {
         return std::nullopt;
     }
@@ -430,8 +476,9 @@ int64_t Database::upsertObservation(const FrameObservation& observation, int bat
         Statement stmt(db, R"SQL(
 INSERT INTO observations(batch_id, detector_version_id, image_name, image_path, captured_at,
                          captured_epoch, total, excluded, outside, mean_confidence,
-                         low_confidence_ratio, quality_flags, created_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         low_confidence_ratio, quality_flags, image_sha256, processing_mode,
+                         created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(image_name, captured_epoch, detector_version_id) DO UPDATE SET
     batch_id = excluded.batch_id,
     image_path = excluded.image_path,
@@ -442,6 +489,8 @@ ON CONFLICT(image_name, captured_epoch, detector_version_id) DO UPDATE SET
     mean_confidence = excluded.mean_confidence,
     low_confidence_ratio = excluded.low_confidence_ratio,
     quality_flags = excluded.quality_flags,
+    image_sha256 = excluded.image_sha256,
+    processing_mode = excluded.processing_mode,
     created_at = excluded.created_at;
 )SQL");
         stmt.bindInt(1, batchId);
@@ -456,7 +505,9 @@ ON CONFLICT(image_name, captured_epoch, detector_version_id) DO UPDATE SET
         stmt.bindDouble(10, observation.meanConfidence);
         stmt.bindDouble(11, observation.lowConfidenceRatio);
         stmt.bindText(12, observation.qualityFlags);
-        stmt.bindText(13, formatIso(now()));
+        stmt.bindText(13, observation.imageSha256);
+        stmt.bindText(14, observation.processingMode);
+        stmt.bindText(15, formatIso(now()));
         stmt.exec();
 
         Statement select(db, R"SQL(
@@ -507,6 +558,23 @@ WHERE image_name = ? AND captured_epoch = ? AND detector_version_id = ? LIMIT 1;
     stmt.bindInt64(2, static_cast<std::int64_t>(capturedEpoch));
     stmt.bindInt(3, versionId);
     return stmt.stepRow();
+}
+
+std::vector<std::string> Database::processedImageHashes(int versionId) const {
+    std::vector<std::string> result;
+    if (versionId <= 0) {
+        return result;
+    }
+    Statement stmt(handleOrThrow(), R"SQL(
+SELECT DISTINCT image_sha256 FROM observations
+WHERE detector_version_id = ? AND image_sha256 <> ''
+ORDER BY image_sha256;
+)SQL");
+    stmt.bindInt(1, versionId);
+    while (stmt.stepRow()) {
+        result.push_back(stmt.columnText(0));
+    }
+    return result;
 }
 
 std::vector<FrameObservation> Database::observations(std::time_t fromEpoch, std::time_t toEpoch,

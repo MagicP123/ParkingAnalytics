@@ -15,7 +15,7 @@ struct ImageEntry {
     std::filesystem::path path;
     // Path relative to the scanned input directory. Used to preserve the input
     // layout when writing marked images: loose files stay at the output root,
-    // files from a folder go into "<folder>_marked/...".
+    // files from a folder go into "<folder>_<mode>_marked/...".
     std::filesystem::path relativePath;
     std::string filename;
     std::string timestamp;
@@ -23,11 +23,14 @@ struct ImageEntry {
 };
 
 // Maps an image path relative to the input root to the relative path of its
-// marked JPEG copy:
-//   photo.jpg                -> photo_marked.jpg
-//   folder/photo.jpg         -> folder_marked/photo_marked.jpg
-//   folder/sub/photo.png     -> folder_marked/sub/photo_marked.jpg
-std::filesystem::path markedOutputRelativePath(const std::filesystem::path& relativeInputPath);
+// marked JPEG copy. The processing mode is part of every generated name so
+// that whole-image and tiled results never overwrite each other:
+//   photo.jpg                -> photo_whole_marked.jpg
+//   folder/photo.jpg         -> folder_whole_marked/photo_whole_marked.jpg
+//   folder/sub/photo.png     -> folder_whole_marked/sub/photo_whole_marked.jpg
+//   folder/photo.jpg, tiling -> folder_tiling_marked/photo_tiling_marked.jpg
+std::filesystem::path markedOutputRelativePath(const std::filesystem::path& relativeInputPath,
+                                               const std::string& processingMode);
 
 class ImageLoader {
 public:

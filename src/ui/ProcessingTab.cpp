@@ -116,8 +116,9 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
                              : QStringLiteral("data\\input"));
     folderEdit_->setToolTip(QStringLiteral(
         "Поместите в data\\input отдельные .jpg-файлы или папки с фотографиями. "
-        "Отдельные файлы дадут <имя>_marked.jpg, папка <имя> — папку <имя>_marked "
-        "с фото <имя>_marked.jpg (вложенная структура сохраняется)."));
+        "Отдельные файлы дадут <имя>_<режим>_marked.jpg, папка <имя> — папку "
+        "<имя>_<режим>_marked с фото <имя>_<режим>_marked.jpg (вложенная структура "
+        "сохраняется)."));
     grid->addWidget(folderEdit_, 0, 1);
     auto* browseFolderButton = new QPushButton(QStringLiteral("Обзор…"), optionsPanel);
     browseFolderButton->setObjectName("secondaryButton");
@@ -160,8 +161,15 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
     previewCheck_->setChecked(loadedConfig ? detectorConfig.preview.enabled : true);
     previewCheck_->setToolTip(QStringLiteral(
         "Сохранять .jpg с отмеченными автомобилями в data\\output "
-        "(каждый preview.every_n-й кадр)."));
+        "(каждый preview.every_n-й кадр; режим обработки входит в имя файла)."));
     paramsRow->addWidget(previewCheck_);
+    paramsRow->addSpacing(12);
+    forceCheck_ = new QCheckBox(QStringLiteral("Принудительно повторно обработать"), optionsPanel);
+    forceCheck_->setChecked(false);
+    forceCheck_->setToolTip(QStringLiteral(
+        "Не пропускать фотографии, уже сохранённые в истории для этой модели, режима "
+        "и параметров. Результаты текущего режима будут обновлены."));
+    paramsRow->addWidget(forceCheck_);
     paramsRow->addStretch(1);
     grid->addLayout(paramsRow, 2, 0, 1, 3);
 
@@ -189,7 +197,8 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
     optionsLayout->addWidget(progressBar_);
     progressLabel_ = makeMutedLabel(
         QStringLiteral("Поместите .jpg-файлы или папки с фото в data\\input и запустите обработку. "
-                       "Отмеченные фото сохраняются в data\\output, история — в SQLite."),
+                       "Отмеченные фото сохраняются в data\\output, история — в SQLite. "
+                       "Уже обработанные фото с тем же содержимым и настройками пропускаются."),
         optionsPanel);
     optionsLayout->addWidget(progressLabel_);
     layout->addWidget(optionsPanel);
@@ -281,6 +290,7 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
     confidenceSpin_->setAccessibleName("processing.confidence");
     modeCombo_->setAccessibleName("processing.mode");
     previewCheck_->setAccessibleName("processing.preview");
+    forceCheck_->setAccessibleName("processing.force");
     progressBar_->setAccessibleName("processing.progress");
     progressLabel_->setAccessibleName("processing.progressLabel");
     summaryLabel_->setAccessibleName("processing.summary");
@@ -411,6 +421,24 @@ void ProcessingTab::startProcessing() {
                << "\",\"model_sha256\":\"" << pendingModelDigest_ << "\"}";
         pendingParamsJson_ = params.str();
     }
+    pendingVersionSha_ = detectorVersionSha(pendingModelDigest_, pendingParamsJson_);
+
+    // Preload hashes already stored for this exact detector version (model +
+    // parameters + processing mode). Matching photos are skipped before
+    // decoding/inference; force reprocess ignores this set.
+    std::vector<std::string> processedHashes;
+    const bool forceReprocess = forceCheck_->isChecked();
+    Database* db = window_->database();
+    if (!forceReprocess && db != nullptr) {
+        try {
+            if (const auto existing = db->detectorVersionBySha(pendingVersionSha_)) {
+                processedHashes = db->processedImageHashes(existing->id);
+            }
+        } catch (const std::exception& error) {
+            appendLog(QStringLiteral("Не удалось прочитать историю обработанных фото: ") +
+                      QString::fromUtf8(error.what()));
+        }
+    }
 
     BatchOptions options;
     options.imagesDir = sourceDir;
@@ -421,12 +449,17 @@ void ProcessingTab::startProcessing() {
     options.previewEveryN = std::max(1, config.preview.everyN);
     options.lowConfidenceThreshold = window_->settings().quality.lowConfidence;
     options.lowConfidenceRatio = window_->settings().quality.lowConfidenceRatio;
+    options.processedHashes = processedHashes;
+    options.forceReprocess = forceReprocess;
     options.cancel = &cancel_;
 
     {
         QMutexLocker locker(&mutex_);
         progressCurrent_ = 0;
         progressTotal_ = 0;
+        progressProcessed_ = 0;
+        progressAlreadyProcessed_ = 0;
+        progressSkipped_ = 0;
         progressCars_ = 0;
         progressFile_.clear();
         workerFinished_ = false;
@@ -449,6 +482,15 @@ void ProcessingTab::startProcessing() {
                   .arg(modelText)
                   .arg(confidenceSpin_->value(), 0, 'f', 2)
                   .arg(modeCombo_->currentText()));
+    if (forceReprocess) {
+        appendLog(QStringLiteral("Принудительная повторная обработка: история будет игнорирована."));
+    } else if (db == nullptr) {
+        appendLog(QStringLiteral("База данных недоступна: проверка уже обработанных фото не выполняется."));
+    } else {
+        appendLog(QStringLiteral("История: уже обработано %1 фото для этих модели, режима и "
+                                 "параметров; совпадения по SHA-256 будут пропущены.")
+                      .arg(processedHashes.size()));
+    }
 
     worker_ = std::thread([this, config, options]() {
         BatchOptions localOptions = options;
@@ -456,6 +498,9 @@ void ProcessingTab::startProcessing() {
             QMutexLocker locker(&mutex_);
             progressCurrent_ = progress.current;
             progressTotal_ = progress.total;
+            progressProcessed_ = progress.processed;
+            progressAlreadyProcessed_ = progress.alreadyProcessed;
+            progressSkipped_ = progress.skipped;
             progressCars_ = progress.cars;
             progressFile_ = QString::fromStdString(progress.filename);
         };
@@ -478,14 +523,18 @@ void ProcessingTab::cancelProcessing() {
 void ProcessingTab::pollWorker() {
     int current = 0;
     int total = 0;
-    int cars = 0;
+    int processed = 0;
+    int alreadyProcessed = 0;
+    int skipped = 0;
     QString filename;
     bool finished = false;
     {
         QMutexLocker locker(&mutex_);
         current = progressCurrent_;
         total = progressTotal_;
-        cars = progressCars_;
+        processed = progressProcessed_;
+        alreadyProcessed = progressAlreadyProcessed_;
+        skipped = progressSkipped_;
         filename = progressFile_;
         finished = workerFinished_;
     }
@@ -493,11 +542,14 @@ void ProcessingTab::pollWorker() {
         progressBar_->setRange(0, total);
         progressBar_->setValue(std::min(current, total));
         progressLabel_->setText(
-            QStringLiteral("Обработано %1 из %2 • текущий кадр: %3 • автомобилей: %4")
+            QStringLiteral("Проверено %1 из %2 • новых: %3 • уже обработано: %4 • "
+                           "пропущено: %5 • текущий кадр: %6")
                 .arg(current)
                 .arg(total)
-                .arg(filename)
-                .arg(cars));
+                .arg(processed)
+                .arg(alreadyProcessed)
+                .arg(skipped)
+                .arg(filename));
     }
     if (!finished) {
         return;
@@ -518,8 +570,11 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
     startButton_->setEnabled(true);
     cancelButton_->setEnabled(false);
     if (result.cancelled) {
-        appendLog(QStringLiteral("Обработка отменена пользователем. Обработано кадров: %1.")
-                      .arg(result.processed));
+        appendLog(QStringLiteral("Обработка отменена пользователем. Новых кадров: %1, уже "
+                                 "обработано: %2, пропущено: %3.")
+                      .arg(result.processed)
+                      .arg(result.alreadyProcessed)
+                      .arg(result.skipped));
     } else if (!result.success) {
         appendLog(QStringLiteral("Ошибка обработки: %1").arg(QString::fromUtf8(result.error.c_str())));
     }
@@ -527,26 +582,36 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
         appendLog(QStringLiteral("Предупреждение: %1").arg(QString::fromUtf8(error.c_str())));
     }
 
-    if (result.processed > 0) {
-        const int total = std::max(1, result.imagesFound);
-        progressBar_->setRange(0, total);
-        progressBar_->setValue(result.processed);
-    }
+    const int total = std::max(1, result.imagesFound);
+    const int checked = std::min(result.imagesFound,
+                                 result.processed + result.alreadyProcessed + result.skipped);
+    progressBar_->setRange(0, total);
+    progressBar_->setValue(checked);
     progressLabel_->setText(
-        QStringLiteral("Завершено: обработано %1 из %2 кадров, пропущено %3")
+        QStringLiteral("Завершено: новых %1 • уже обработано %2 • пропущено %3 (всего %4)")
             .arg(result.processed)
-            .arg(result.imagesFound)
-            .arg(result.skipped));
+            .arg(result.alreadyProcessed)
+            .arg(result.skipped)
+            .arg(result.imagesFound));
     summaryLabel_->setText(
-        QStringLiteral("Запуск %1 • обработано: %2 из %3 • пропущено: %4 • треков создано: %5 • "
-                       "время: %6 с • модель: %7")
+        QStringLiteral("Запуск %1 • новых: %2 • уже обработано: %3 • пропущено: %4 • "
+                       "треков создано: %5 • время: %6 с • модель: %7")
             .arg(QString::fromStdString(result.runId))
             .arg(result.processed)
-            .arg(result.imagesFound)
+            .arg(result.alreadyProcessed)
             .arg(result.skipped)
             .arg(result.tracksCreated)
             .arg(result.elapsedSeconds, 0, 'f', 1)
             .arg(QString::fromUtf8(result.modelInfo.c_str())));
+    appendLog(QStringLiteral("Итог: новых %1, уже обработано %2, пропущено %3 (всего %4).")
+                  .arg(result.processed)
+                  .arg(result.alreadyProcessed)
+                  .arg(result.skipped)
+                  .arg(result.imagesFound));
+    if (result.processed == 0 && result.alreadyProcessed > 0 && !result.cancelled) {
+        appendLog(QStringLiteral("Все фотографии уже обработаны с этими настройками. Для повтора "
+                                 "включите «Принудительно повторно обработать»."));
+    }
     fillResults(result);
     previewButton_->setEnabled(std::filesystem::exists(pendingMarkedOutputDir_));
     if (!result.previewFiles.empty()) {
@@ -566,7 +631,9 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                            pendingMode_.toStdString();
             version.path = pendingModelPath_.u8string();
             version.paramsJson = pendingParamsJson_;
-            version.sha256 = detectorVersionSha(pendingModelDigest_, pendingParamsJson_);
+            version.sha256 = pendingVersionSha_.empty()
+                                 ? detectorVersionSha(pendingModelDigest_, pendingParamsJson_)
+                                 : pendingVersionSha_;
             version.qualityNote = window_->settings().quality.detectorNote;
             version.createdAt = formatIso(now());
 
@@ -584,9 +651,11 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                 batch.status = batchStatus;
                 batch.imagesTotal = result.imagesFound;
                 batch.imagesProcessed = result.processed;
-                batch.imagesSkipped = result.skipped;
+                batch.imagesSkipped = result.alreadyProcessed + result.skipped;
                 batch.modelInfo = result.modelInfo;
-                batch.note = "GUI processing run";
+                batch.note = "GUI processing run: новых " + std::to_string(result.processed) +
+                             ", уже обработано " + std::to_string(result.alreadyProcessed) +
+                             ", пропущено " + std::to_string(result.skipped);
                 const int batchId = db->beginBatch(batch);
 
                 for (const auto& frame : result.frames) {
@@ -602,9 +671,12 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                     observation.meanConfidence = frame.meanConfidence;
                     observation.lowConfidenceRatio = frame.lowConfidenceRatio;
                     observation.qualityFlags = frame.qualityFlags;
+                    observation.imageSha256 = frame.imageSha256;
+                    observation.processingMode = frame.processingMode;
                     db->upsertObservation(observation, batchId, versionId);
                 }
-                db->finishBatch(batchId, batchStatus, result.processed, result.skipped,
+                db->finishBatch(batchId, batchStatus, result.processed,
+                                result.alreadyProcessed + result.skipped,
                                 "Автоматически сохранено из GUI");
                 if (result.processed > 0) {
                     db->setActiveDetectorVersion(versionId);

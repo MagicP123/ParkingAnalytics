@@ -16,6 +16,8 @@ namespace parking {
 struct FrameRecord {
     std::string imageName;
     std::string imagePath;
+    std::string imageSha256;
+    std::string processingMode;
     std::string capturedAt;
     std::time_t capturedEpoch = 0;
     int total = 0;
@@ -28,8 +30,12 @@ struct FrameRecord {
 };
 
 struct BatchProgress {
+    // Number of input images examined so far (new, already processed or failed).
     int current = 0;
     int total = 0;
+    int processed = 0;         // newly processed images
+    int alreadyProcessed = 0;  // skipped because their SHA-256 is already in history
+    int skipped = 0;           // damaged images or detector errors
     std::string filename;
     int cars = 0;
     int tracksCreated = 0;
@@ -46,6 +52,11 @@ struct BatchOptions {
     int previewEveryN = 1;
     int lowConfidenceThreshold = 0.5;
     double lowConfidenceRatio = 0.3;
+    // SHA-256 hashes already stored for the current detector version. Matching
+    // images are skipped unless forceReprocess is set. BatchProcessor also
+    // adds hashes processed during the current run to avoid duplicates.
+    std::vector<std::string> processedHashes;
+    bool forceReprocess = false;
     std::function<void(const BatchProgress&)> progress;
     std::function<void(const std::string&)> log;
     std::atomic<bool>* cancel = nullptr;
@@ -62,8 +73,9 @@ struct BatchResult {
     std::string modelInfo;
     int inputSize = 0;
     int imagesFound = 0;
-    int processed = 0;
-    int skipped = 0;
+    int processed = 0;         // newly processed images
+    int alreadyProcessed = 0;  // skipped because SHA-256 is already in history
+    int skipped = 0;           // damaged images or detector errors
     int tracksCreated = 0;
     int activeTracks = 0;
     int trackedObservations = 0;

@@ -91,6 +91,7 @@ private:
     QDoubleSpinBox* confidenceSpin_ = nullptr;
     QComboBox* modeCombo_ = nullptr;
     QCheckBox* previewCheck_ = nullptr;
+    QCheckBox* forceCheck_ = nullptr;
     QPushButton* startButton_ = nullptr;
     QPushButton* cancelButton_ = nullptr;
     QPushButton* previewButton_ = nullptr;
@@ -109,6 +110,9 @@ private:
     QMutex mutex_;
     int progressCurrent_ = 0;
     int progressTotal_ = 0;
+    int progressProcessed_ = 0;
+    int progressAlreadyProcessed_ = 0;
+    int progressSkipped_ = 0;
     int progressCars_ = 0;
     QString progressFile_;
     bool workerFinished_ = false;
@@ -124,6 +128,7 @@ private:
     QString pendingMode_;
     std::string pendingModelDigest_;
     std::string pendingParamsJson_;
+    std::string pendingVersionSha_;
 };
 
 class HistoryTab : public QWidget {

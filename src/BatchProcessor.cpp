@@ -2,6 +2,7 @@
 
 #include "parking/ImageLoader.hpp"
 #include "parking/OccupancyAnalyzer.hpp"
+#include "parking/Sha256.hpp"
 #include "parking/TimeUtils.hpp"
 #include "parking/TrackTracker.hpp"
 #include "parking/VehicleDetector.hpp"
@@ -17,6 +18,7 @@
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -183,6 +185,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         }
 
         const DetectorSettings& detectorSettings = config.detector;
+        const std::string processingMode =
+            detectorSettings.mode.empty() ? std::string("whole") : detectorSettings.mode;
         std::ostringstream detectorInfo;
         detectorInfo << "Detector: confidence=" << detectorSettings.confidence
                      << " imgsz=" << detectorSettings.imgsz
@@ -201,6 +205,12 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         const int previewEveryN = std::max(1, options.previewEveryN);
         log("Marked images: enabled=" + std::string(previewEnabled ? "true" : "false") +
             " every_n=" + std::to_string(previewEveryN));
+        if (options.forceReprocess) {
+            log("Reprocessing: forced; history skip is disabled");
+        } else if (!options.processedHashes.empty()) {
+            log("History: " + std::to_string(options.processedHashes.size()) +
+                " processed image hashes for this detector version; matches will be skipped");
+        }
 
         ImageLoader loader(config.imagesDir, config.maxImages);
         const std::vector<ImageEntry> images = loader.list();
@@ -243,8 +253,14 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
                      "x,y,width,height,bottom_x,bottom_y,parking_zone,match_type,first_seen,last_seen\n";
 
         OccupancyAnalyzer analyzer;
+        std::unordered_set<std::string> processedHashes;
+        if (!options.forceReprocess) {
+            processedHashes.reserve(options.processedHashes.size());
+            processedHashes.insert(options.processedHashes.begin(), options.processedHashes.end());
+        }
         int skipped = 0;
         int processed = 0;
+        int alreadyProcessed = 0;
         int trackedObservations = 0;
         int matchedObservations = 0;
 
@@ -260,6 +276,44 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             }
 
             const ImageEntry& entry = images[index];
+            const int position = static_cast<int>(index + 1);
+            auto publishProgress = [&](const std::string& filename, int cars, int created,
+                                       int matched) {
+                BatchProgress progress;
+                progress.current = position;
+                progress.total = static_cast<int>(images.size());
+                progress.processed = processed;
+                progress.alreadyProcessed = alreadyProcessed;
+                progress.skipped = skipped;
+                progress.filename = filename;
+                progress.cars = cars;
+                progress.tracksCreated = created;
+                progress.tracksMatched = matched;
+                notify(progress);
+            };
+
+            // Content hash, not the file name, is the identity of a photo.
+            // Hash failures are non-fatal: the image is still processed, but
+            // cannot be skipped on the next run.
+            std::string imageHash;
+            bool hashKnown = false;
+            try {
+                imageHash = sha256File(entry.path);
+                hashKnown = true;
+            } catch (const std::exception& error) {
+                log("SHA-256 failed for " + entry.filename + ": " + error.what());
+            }
+
+            if (!options.forceReprocess && hashKnown &&
+                processedHashes.find(imageHash) != processedHashes.end()) {
+                ++alreadyProcessed;
+                log("[" + std::to_string(position) + "/" + std::to_string(images.size()) + "] " +
+                    entry.filename + " already processed (sha256=" + imageHash.substr(0, 16) +
+                    "...)");
+                publishProgress(entry.filename, 0, 0, 0);
+                continue;
+            }
+
             cv::Mat image;
             try {
                 if (!ImageLoader::load(entry.path, image)) {
@@ -270,6 +324,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
                 const std::string message = "Skip damaged image " + entry.filename + ": " + error.what();
                 result.errors.push_back(message);
                 log(message);
+                publishProgress(entry.filename, 0, 0, 0);
                 continue;
             }
 
@@ -282,6 +337,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
                     "Detector error on " + entry.filename + ": " + error.what();
                 result.errors.push_back(message);
                 log(message);
+                publishProgress(entry.filename, 0, 0, 0);
                 continue;
             }
 
@@ -300,6 +356,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             FrameRecord record;
             record.imageName = entry.filename;
             record.imagePath = entry.path.u8string();
+            record.imageSha256 = imageHash;
+            record.processingMode = processingMode;
             record.capturedEpoch = entry.captureTime;
             if (record.capturedEpoch <= 0) {
                 if (const auto parsed = parseTimestampText(entry.timestamp)) {
@@ -381,7 +439,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
                 const std::filesystem::path relativeOutput =
                     markedOutputRelativePath(entry.relativePath.empty()
                                                  ? std::filesystem::path(entry.filename)
-                                                 : entry.relativePath);
+                                                 : entry.relativePath,
+                                             processingMode);
                 const std::filesystem::path markedPath =
                     (result.markedOutputDir / relativeOutput).lexically_normal();
                 std::error_code directoryError;
@@ -399,26 +458,23 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             }
 
             result.frames.push_back(std::move(record));
+            if (hashKnown && !options.forceReprocess) {
+                processedHashes.insert(imageHash);
+            }
             ++processed;
-            log("[" + std::to_string(index + 1) + "/" + std::to_string(images.size()) + "] " +
+            log("[" + std::to_string(position) + "/" + std::to_string(images.size()) + "] " +
                 entry.filename + " parking=" + std::to_string(frame.total) +
                 " excluded=" + std::to_string(frame.excluded) +
                 " outside=" + std::to_string(frame.outside) +
                 " tracks_new=" + std::to_string(tracking.created) +
                 " tracks_matched=" + std::to_string(tracking.matched));
 
-            BatchProgress progress;
-            progress.current = processed;
-            progress.total = static_cast<int>(images.size());
-            progress.filename = entry.filename;
-            progress.cars = frame.total;
-            progress.tracksCreated = tracking.created;
-            progress.tracksMatched = tracking.matched;
-            notify(progress);
+            publishProgress(entry.filename, frame.total, tracking.created, tracking.matched);
         }
 
         result.imagesFound = static_cast<int>(images.size());
         result.processed = processed;
+        result.alreadyProcessed = alreadyProcessed;
         result.skipped = skipped;
         result.tracksCreated = tracker.tracksCreated();
         result.activeTracks = static_cast<int>(tracker.activeTrackCount());
@@ -461,7 +517,10 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         summary << "  \"processing\": {\n";
         summary << "    \"images_found\": " << images.size() << ",\n";
         summary << "    \"processed\": " << processed << ",\n";
+        summary << "    \"new_images\": " << processed << ",\n";
+        summary << "    \"already_processed\": " << alreadyProcessed << ",\n";
         summary << "    \"skipped\": " << skipped << ",\n";
+        summary << "    \"force_reprocess\": " << (options.forceReprocess ? "true" : "false") << ",\n";
         summary << "    \"marked_images\": " << result.previewFiles.size() << ",\n";
         summary << "    \"elapsed_seconds\": " << result.elapsedSeconds << "\n";
         summary << "  },\n";
@@ -493,7 +552,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
 
         std::ofstream summaryFile(config.outputDir / "summary.json", std::ios::trunc);
         summaryFile << summary.str();
-        log("Finished. processed=" + std::to_string(processed) +
+        log("Finished. new=" + std::to_string(processed) +
+            " already_processed=" + std::to_string(alreadyProcessed) +
             " skipped=" + std::to_string(skipped) +
             " elapsed_seconds=" + std::to_string(result.elapsedSeconds));
     } catch (const std::exception& error) {

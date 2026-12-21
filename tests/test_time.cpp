@@ -73,22 +73,40 @@ TEST(TimeUtils, FloorAndArithmeticHelpers) {
     EXPECT_EQ(parking::formatCompact(t), "20261116_052750");
 }
 
-TEST(OutputLayout, MapsLooseFilesAndFoldersToMarkedOutput) {
-    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg").generic_u8string(),
-              "photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpeg").generic_u8string(),
-              "photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo.jpg").generic_u8string(),
-              "folder_marked/photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("folder/sub/photo.png").generic_u8string(),
-              "folder_marked/sub/photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo_marked.jpg").generic_u8string(),
-              "folder_marked/photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("photos_marked/photo.jpg").generic_u8string(),
-              "photos_marked/photo_marked.jpg");
-    EXPECT_EQ(parking::markedOutputRelativePath("folder/2026-11-16_001_05_02_50.jpg")
+TEST(OutputLayout, MapsLooseFilesAndFoldersToModeMarkedOutput) {
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg", "whole").generic_u8string(),
+              "photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg", "tiling").generic_u8string(),
+              "photo_tiling_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpeg", "whole").generic_u8string(),
+              "photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo.jpg", "whole").generic_u8string(),
+              "folder_whole_marked/photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo.jpg", "tiling").generic_u8string(),
+              "folder_tiling_marked/photo_tiling_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/sub/photo.png", "whole").generic_u8string(),
+              "folder_whole_marked/sub/photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/2026-11-16_001_05_02_50.jpg", "tiling")
                   .generic_u8string(),
-              "folder_marked/2026-11-16_001_05_02_50_marked.jpg");
+              "folder_tiling_marked/2026-11-16_001_05_02_50_tiling_marked.jpg");
+}
+
+TEST(OutputLayout, ReplacesExistingMarkedSuffixesWithoutStacking) {
+    EXPECT_EQ(parking::markedOutputRelativePath("photo_marked.jpg", "whole").generic_u8string(),
+              "photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo_whole_marked.jpg", "whole").generic_u8string(),
+              "photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo_whole_marked.jpg", "tiling").generic_u8string(),
+              "photo_tiling_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photos_marked/photo.jpg", "whole").generic_u8string(),
+              "photos_whole_marked/photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photos_tiling_marked/photo.jpg", "whole")
+                  .generic_u8string(),
+              "photos_whole_marked/photo_whole_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg", "Tiling").generic_u8string(),
+              "photo_tiling_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg", "").generic_u8string(),
+              "photo_whole_marked.jpg");
 }
 
 TEST(OutputLayout, ImageLoaderKeepsRelativePathsForLooseFilesAndFolders) {

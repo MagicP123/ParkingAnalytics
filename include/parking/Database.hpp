@@ -52,6 +52,10 @@ struct FrameObservation {
     double meanConfidence = 0.0;
     double lowConfidenceRatio = 0.0;
     std::string qualityFlags;
+    // SHA-256 of the source image bytes and the processing mode. Used to skip
+    // already processed photos regardless of their file names.
+    std::string imageSha256;
+    std::string processingMode;
     std::map<std::string, int> zoneCounts;
 };
 
@@ -114,6 +118,7 @@ public:
     int upsertDetectorVersion(const DetectorVersion& version);
     std::vector<DetectorVersion> detectorVersions() const;
     std::optional<DetectorVersion> detectorVersion(int id) const;
+    std::optional<DetectorVersion> detectorVersionBySha(const std::string& sha256) const;
 
     int beginBatch(const BatchRecord& batch);
     void finishBatch(int batchId, const std::string& status, int processed, int skipped,
@@ -122,6 +127,8 @@ public:
 
     int64_t upsertObservation(const FrameObservation& observation, int batchId, int detectorVersionId);
     bool observationExists(const std::string& imageName, std::time_t capturedEpoch, int versionId) const;
+    // Distinct non-empty SHA-256 hashes of images already stored for a detector version.
+    std::vector<std::string> processedImageHashes(int versionId) const;
     std::vector<FrameObservation> observations(std::time_t fromEpoch, std::time_t toEpoch,
                                                int versionId, int limit = 0,
                                                bool ascending = true) const;

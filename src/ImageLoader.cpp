@@ -33,16 +33,49 @@ std::string lowerAscii(std::string value) {
     return value;
 }
 
-bool endsWithMarkedSuffix(const std::string& value) {
-    const std::string suffix = "_marked";
+bool endsWithIgnoreCase(const std::string& value, const std::string& suffix) {
     if (value.size() < suffix.size()) {
         return false;
     }
-    return lowerAscii(value.substr(value.size() - suffix.size())) == suffix;
+    return lowerAscii(value.substr(value.size() - suffix.size())) == lowerAscii(suffix);
 }
 
-std::string withMarkedSuffix(const std::string& value) {
-    return endsWithMarkedSuffix(value) ? value : value + "_marked";
+std::string normalizeModeTag(const std::string& mode) {
+    std::string tag;
+    tag.reserve(mode.size());
+    for (const unsigned char c : mode) {
+        const bool asciiLetter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+        const bool asciiDigit = c >= '0' && c <= '9';
+        if (asciiLetter || asciiDigit) {
+            tag += static_cast<char>(std::tolower(c));
+        } else if (!tag.empty() && tag.back() != '_') {
+            tag += '_';
+        }
+    }
+    while (!tag.empty() && tag.back() == '_') {
+        tag.pop_back();
+    }
+    return tag.empty() ? "whole" : tag;
+}
+
+std::string withModeMarkedSuffix(const std::string& value, const std::string& modeTag) {
+    const std::string suffix = "_" + modeTag + "_marked";
+    if (endsWithIgnoreCase(value, suffix)) {
+        return value;
+    }
+
+    // Replace an existing mode suffix instead of stacking it. This also keeps
+    // repeated runs over an output folder from growing the name indefinitely.
+    for (const std::string& knownMode : {std::string("whole"), std::string("tiling")}) {
+        const std::string knownSuffix = "_" + knownMode + "_marked";
+        if (endsWithIgnoreCase(value, knownSuffix)) {
+            return value.substr(0, value.size() - knownSuffix.size()) + suffix;
+        }
+    }
+    if (endsWithIgnoreCase(value, "_marked")) {
+        return value.substr(0, value.size() - std::string("_marked").size()) + suffix;
+    }
+    return value + suffix;
 }
 
 std::string formatFileTime(std::filesystem::file_time_type time) {
@@ -116,14 +149,16 @@ std::vector<ImageEntry> ImageLoader::list() const {
     return entries;
 }
 
-std::filesystem::path markedOutputRelativePath(const std::filesystem::path& relativeInputPath) {
+std::filesystem::path markedOutputRelativePath(const std::filesystem::path& relativeInputPath,
+                                               const std::string& processingMode) {
     if (relativeInputPath.empty()) {
         return {};
     }
 
+    const std::string modeTag = normalizeModeTag(processingMode);
     const std::filesystem::path filename = relativeInputPath.filename();
-    const std::filesystem::path outputFilename =
-        std::filesystem::u8path(withMarkedSuffix(filename.stem().u8string()) + ".jpg");
+    const std::filesystem::path outputFilename = std::filesystem::u8path(
+        withModeMarkedSuffix(filename.stem().u8string(), modeTag) + ".jpg");
 
     const std::filesystem::path parent = relativeInputPath.parent_path();
     if (parent.empty()) {
@@ -131,12 +166,13 @@ std::filesystem::path markedOutputRelativePath(const std::filesystem::path& rela
     }
 
     // The first directory component is the user's input folder; keep the
-    // nested structure inside it and only add the "_marked" suffix to the
+    // nested structure inside it and add the mode + "_marked" suffix to the
     // top-level folder and to each image file.
     std::filesystem::path outputParent;
     auto component = parent.begin();
     if (component != parent.end()) {
-        outputParent = std::filesystem::u8path(withMarkedSuffix(component->u8string()));
+        outputParent =
+            std::filesystem::u8path(withModeMarkedSuffix(component->u8string(), modeTag));
         ++component;
         for (; component != parent.end(); ++component) {
             outputParent /= *component;

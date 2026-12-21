@@ -18,6 +18,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace parking {
 namespace {
@@ -86,8 +87,22 @@ std::string joinInts(const std::vector<int>& values) {
     return out.str();
 }
 
-BatchProgress makeProgress(const BatchProgress& base) {
-    return base;
+bool writeJpeg(const std::filesystem::path& path, const cv::Mat& image, int quality) {
+    std::vector<uchar> buffer;
+    try {
+        if (!cv::imencode(".jpg", image, buffer, {cv::IMWRITE_JPEG_QUALITY, quality})) {
+            return false;
+        }
+    } catch (const cv::Exception&) {
+        return false;
+    }
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    if (!output) {
+        return false;
+    }
+    output.write(reinterpret_cast<const char*>(buffer.data()),
+                 static_cast<std::streamsize>(buffer.size()));
+    return static_cast<bool>(output);
 }
 
 }  // namespace
@@ -120,6 +135,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         config.outputDir = options.outputDir;
     }
     result.outputDir = config.outputDir;
+    result.markedOutputDir =
+        options.markedOutputDir.empty() ? config.outputDir : options.markedOutputDir;
     result.logPath = config.outputDir / "processing.log";
 
     auto elapsedSeconds = [&]() {
@@ -128,8 +145,9 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
 
     try {
         std::filesystem::create_directories(config.outputDir);
-        const std::filesystem::path previewDir = config.outputDir / "preview";
-        std::filesystem::create_directories(previewDir);
+        if (options.previewEnabled) {
+            std::filesystem::create_directories(result.markedOutputDir);
+        }
 
         std::ofstream logFile(result.logPath, std::ios::trunc);
         auto log = [&](const std::string& message) {
@@ -156,6 +174,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         log("Config: " + std::filesystem::absolute(config.configPath).lexically_normal().u8string());
         log("Images: " + config.imagesDir.u8string());
         log("Output: " + config.outputDir.u8string());
+        log("Marked output: " + result.markedOutputDir.u8string());
         log("Zones: " + std::to_string(config.zones.size()));
         for (const auto& zone : config.zones) {
             log("  zone name=" + zone.name + " type=" + ZoneManager::typeToString(zone.type) +
@@ -180,7 +199,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
 
         const bool previewEnabled = options.previewEnabled;
         const int previewEveryN = std::max(1, options.previewEveryN);
-        log("Preview: enabled=" + std::string(previewEnabled ? "true" : "false") +
+        log("Marked images: enabled=" + std::string(previewEnabled ? "true" : "false") +
             " every_n=" + std::to_string(previewEveryN));
 
         ImageLoader loader(config.imagesDir, config.maxImages);
@@ -358,14 +377,22 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             }
 
             if (previewEnabled && index % static_cast<std::size_t>(previewEveryN) == 0) {
-                const cv::Mat preview = Visualizer::draw(image, detections, config.zones, frame);
-                const std::filesystem::path previewPath =
-                    previewDir / (result.runId + "_" + entry.path.stem().string() + "_preview.jpg");
-                if (cv::imwrite(previewPath.string(), preview, {cv::IMWRITE_JPEG_QUALITY, 90})) {
-                    result.previewFiles.push_back(previewPath.u8string());
-                    log("Preview: " + previewPath.u8string());
+                const cv::Mat marked = Visualizer::draw(image, detections, config.zones, frame);
+                const std::filesystem::path relativeOutput =
+                    markedOutputRelativePath(entry.relativePath.empty()
+                                                 ? std::filesystem::path(entry.filename)
+                                                 : entry.relativePath);
+                const std::filesystem::path markedPath =
+                    (result.markedOutputDir / relativeOutput).lexically_normal();
+                std::error_code directoryError;
+                std::filesystem::create_directories(markedPath.parent_path(), directoryError);
+                if (!directoryError && writeJpeg(markedPath, marked, 90)) {
+                    result.previewFiles.push_back(markedPath.u8string());
+                    log("Marked: " + markedPath.u8string());
                 } else {
-                    const std::string message = "Preview failed: " + previewPath.u8string();
+                    const std::string message =
+                        "Marked image failed: " + markedPath.u8string() +
+                        (directoryError ? " (" + directoryError.message() + ")" : "");
                     result.errors.push_back(message);
                     log(message);
                 }
@@ -404,6 +431,8 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         summary << "{\n";
         summary << "  \"run_id\": " << jsonString(result.runId) << ",\n";
         summary << "  \"status\": " << jsonString(result.cancelled ? "cancelled" : "completed") << ",\n";
+        summary << "  \"output_dir\": " << jsonString(config.outputDir.u8string()) << ",\n";
+        summary << "  \"marked_output_dir\": " << jsonString(result.markedOutputDir.u8string()) << ",\n";
         summary << "  \"model\": {\n";
         summary << "    \"info\": " << jsonString(result.modelInfo) << ",\n";
         summary << "    \"path\": " << jsonString(detectorSettings.modelPath.u8string()) << ",\n";
@@ -433,6 +462,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         summary << "    \"images_found\": " << images.size() << ",\n";
         summary << "    \"processed\": " << processed << ",\n";
         summary << "    \"skipped\": " << skipped << ",\n";
+        summary << "    \"marked_images\": " << result.previewFiles.size() << ",\n";
         summary << "    \"elapsed_seconds\": " << result.elapsedSeconds << "\n";
         summary << "  },\n";
         summary << "  \"tracking\": {\n";

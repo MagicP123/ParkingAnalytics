@@ -3,7 +3,12 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
 
 namespace {
 
@@ -66,4 +71,49 @@ TEST(TimeUtils, FloorAndArithmeticHelpers) {
     EXPECT_TRUE(parking::sameDay(t, local(2026, 11, 16, 23, 59, 0)));
     EXPECT_FALSE(parking::sameDay(t, parking::addDays(t, 1)));
     EXPECT_EQ(parking::formatCompact(t), "20261116_052750");
+}
+
+TEST(OutputLayout, MapsLooseFilesAndFoldersToMarkedOutput) {
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpg").generic_u8string(),
+              "photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photo.jpeg").generic_u8string(),
+              "photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo.jpg").generic_u8string(),
+              "folder_marked/photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/sub/photo.png").generic_u8string(),
+              "folder_marked/sub/photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/photo_marked.jpg").generic_u8string(),
+              "folder_marked/photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("photos_marked/photo.jpg").generic_u8string(),
+              "photos_marked/photo_marked.jpg");
+    EXPECT_EQ(parking::markedOutputRelativePath("folder/2026-11-16_001_05_02_50.jpg")
+                  .generic_u8string(),
+              "folder_marked/2026-11-16_001_05_02_50_marked.jpg");
+}
+
+TEST(OutputLayout, ImageLoaderKeepsRelativePathsForLooseFilesAndFolders) {
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const std::filesystem::path root =
+        std::filesystem::temp_directory_path() /
+        ("parking_layout_" + std::to_string(stamp));
+    std::filesystem::create_directories(root / "input" / "batch" / "nested");
+    std::filesystem::create_directories(root / "input" / "photos");
+    {
+        std::ofstream(root / "input" / "loose.jpg", std::ios::binary) << "x";
+        std::ofstream(root / "input" / "photos" / "one.jpg", std::ios::binary) << "x";
+        std::ofstream(root / "input" / "batch" / "nested" / "two.png", std::ios::binary) << "x";
+    }
+
+    const auto entries = parking::ImageLoader(root / "input").list();
+    ASSERT_EQ(entries.size(), 3u);
+    std::vector<std::string> relativePaths;
+    for (const auto& entry : entries) {
+        relativePaths.push_back(entry.relativePath.generic_u8string());
+    }
+    std::sort(relativePaths.begin(), relativePaths.end());
+    EXPECT_EQ(relativePaths,
+              (std::vector<std::string>{"batch/nested/two.png", "loose.jpg", "photos/one.jpg"}));
+
+    std::error_code error;
+    std::filesystem::remove_all(root, error);
 }

@@ -39,6 +39,8 @@ struct BatchProgress {
 struct BatchOptions {
     std::filesystem::path imagesDir;
     std::filesystem::path outputDir;
+    // Root directory for marked JPEGs. Empty means "use outputDir".
+    std::filesystem::path markedOutputDir;
     std::string runId;
     bool previewEnabled = true;
     int previewEveryN = 1;
@@ -55,6 +57,7 @@ struct BatchResult {
     std::string error;
     std::string runId;
     std::filesystem::path outputDir;
+    std::filesystem::path markedOutputDir;
     std::filesystem::path logPath;
     std::string modelInfo;
     int inputSize = 0;

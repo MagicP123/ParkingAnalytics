@@ -118,6 +118,7 @@ private:
     QDateTime runStarted_;
     std::filesystem::path pendingSourceDir_;
     std::filesystem::path pendingOutputDir_;
+    std::filesystem::path pendingMarkedOutputDir_;
     std::filesystem::path pendingModelPath_;
     double pendingConfidence_ = 0.5;
     QString pendingMode_;

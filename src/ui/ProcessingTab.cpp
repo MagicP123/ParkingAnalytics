@@ -114,6 +114,10 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
                              ? QDir::toNativeSeparators(
                                    QString::fromStdString(detectorConfig.imagesDir.u8string()))
                              : QStringLiteral("data\\input"));
+    folderEdit_->setToolTip(QStringLiteral(
+        "Поместите в data\\input отдельные .jpg-файлы или папки с фотографиями. "
+        "Отдельные файлы дадут <имя>_marked.jpg, папка <имя> — папку <имя>_marked "
+        "с фото <имя>_marked.jpg (вложенная структура сохраняется)."));
     grid->addWidget(folderEdit_, 0, 1);
     auto* browseFolderButton = new QPushButton(QStringLiteral("Обзор…"), optionsPanel);
     browseFolderButton->setObjectName("secondaryButton");
@@ -152,8 +156,11 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
     }
     paramsRow->addWidget(modeCombo_);
     paramsRow->addSpacing(12);
-    previewCheck_ = new QCheckBox(QStringLiteral("Сохранять preview кадров"), optionsPanel);
+    previewCheck_ = new QCheckBox(QStringLiteral("Сохранять фото с разметкой"), optionsPanel);
     previewCheck_->setChecked(loadedConfig ? detectorConfig.preview.enabled : true);
+    previewCheck_->setToolTip(QStringLiteral(
+        "Сохранять .jpg с отмеченными автомобилями в data\\output "
+        "(каждый preview.every_n-й кадр)."));
     paramsRow->addWidget(previewCheck_);
     paramsRow->addStretch(1);
     grid->addLayout(paramsRow, 2, 0, 1, 3);
@@ -181,7 +188,8 @@ ProcessingTab::ProcessingTab(MainWindow* window) : QWidget(window), window_(wind
     progressBar_->setFormat(QStringLiteral("%v / %m"));
     optionsLayout->addWidget(progressBar_);
     progressLabel_ = makeMutedLabel(
-        QStringLiteral("Выберите папку и запустите обработку. Результаты сохраняются в историю SQLite."),
+        QStringLiteral("Поместите .jpg-файлы или папки с фото в data\\input и запустите обработку. "
+                       "Отмеченные фото сохраняются в data\\output, история — в SQLite."),
         optionsPanel);
     optionsLayout->addWidget(progressLabel_);
     layout->addWidget(optionsPanel);
@@ -359,6 +367,10 @@ void ProcessingTab::startProcessing() {
     const std::filesystem::path modelPath = std::filesystem::u8path(modelText.toUtf8().constData());
     const std::filesystem::path outputDir =
         (root / "data" / "runs" / std::filesystem::u8path(runId)).lexically_normal();
+    std::filesystem::path markedOutputDir = config.outputDir;
+    if (markedOutputDir.is_relative()) {
+        markedOutputDir = (root / markedOutputDir).lexically_normal();
+    }
 
     config.imagesDir = sourceDir;
     config.outputDir = outputDir;
@@ -372,6 +384,7 @@ void ProcessingTab::startProcessing() {
 
     pendingSourceDir_ = sourceDir;
     pendingOutputDir_ = outputDir;
+    pendingMarkedOutputDir_ = markedOutputDir;
     pendingModelPath_ = modelPath;
     pendingConfidence_ = confidenceSpin_->value();
     pendingMode_ = modeCombo_->currentText();
@@ -402,6 +415,7 @@ void ProcessingTab::startProcessing() {
     BatchOptions options;
     options.imagesDir = sourceDir;
     options.outputDir = outputDir;
+    options.markedOutputDir = markedOutputDir;
     options.runId = runId;
     options.previewEnabled = previewCheck_->isChecked();
     options.previewEveryN = std::max(1, config.preview.everyN);
@@ -428,6 +442,9 @@ void ProcessingTab::startProcessing() {
     summaryLabel_->setText(QStringLiteral("Запуск: %1").arg(QString::fromUtf8(runId.c_str())));
     logEdit_->clear();
     appendLog(QStringLiteral("Старт обработки. Папка: %1").arg(folderText));
+    appendLog(QStringLiteral("Фото с разметкой: %1")
+                  .arg(QDir::toNativeSeparators(
+                      QString::fromStdString(markedOutputDir.u8string()))));
     appendLog(QStringLiteral("Модель: %1 • confidence=%2 • режим=%3")
                   .arg(modelText)
                   .arg(confidenceSpin_->value(), 0, 'f', 2)
@@ -531,7 +548,13 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
             .arg(result.elapsedSeconds, 0, 'f', 1)
             .arg(QString::fromUtf8(result.modelInfo.c_str())));
     fillResults(result);
-    previewButton_->setEnabled(std::filesystem::exists(pendingOutputDir_));
+    previewButton_->setEnabled(std::filesystem::exists(pendingMarkedOutputDir_));
+    if (!result.previewFiles.empty()) {
+        appendLog(QStringLiteral("Фото с разметкой сохранены: %1 (файлов: %2)")
+                      .arg(QDir::toNativeSeparators(QString::fromStdString(
+                          pendingMarkedOutputDir_.u8string())))
+                      .arg(result.previewFiles.size()));
+    }
 
     // Persist batch, detector version and observations into SQLite history.
     Database* db = window_->database();
@@ -631,11 +654,11 @@ void ProcessingTab::fillResults(const BatchResult& result) {
 }
 
 void ProcessingTab::openOutputFolder() {
-    if (pendingOutputDir_.empty()) {
+    if (pendingMarkedOutputDir_.empty()) {
         return;
     }
     QDesktopServices::openUrl(
-        QUrl::fromLocalFile(QString::fromStdString(pendingOutputDir_.u8string())));
+        QUrl::fromLocalFile(QString::fromStdString(pendingMarkedOutputDir_.u8string())));
 }
 
 void ProcessingTab::refresh() {

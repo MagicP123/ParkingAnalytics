@@ -26,6 +26,25 @@ bool isImageExtension(const std::string& extension) {
     return value == ".jpg" || value == ".jpeg" || value == ".png";
 }
 
+std::string lowerAscii(std::string value) {
+    std::transform(value.begin(), value.end(), value.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    return value;
+}
+
+bool endsWithMarkedSuffix(const std::string& value) {
+    const std::string suffix = "_marked";
+    if (value.size() < suffix.size()) {
+        return false;
+    }
+    return lowerAscii(value.substr(value.size() - suffix.size())) == suffix;
+}
+
+std::string withMarkedSuffix(const std::string& value) {
+    return endsWithMarkedSuffix(value) ? value : value + "_marked";
+}
+
 std::string formatFileTime(std::filesystem::file_time_type time) {
     constexpr auto epochOffset = std::chrono::seconds(6437664000);
     const std::chrono::system_clock::time_point systemTime(time.time_since_epoch() + epochOffset);
@@ -64,6 +83,10 @@ std::vector<ImageEntry> ImageLoader::list() const {
 
         ImageEntry entry;
         entry.path = it->path();
+        entry.relativePath = it->path().lexically_relative(directory_);
+        if (entry.relativePath.empty() || *entry.relativePath.begin() == "..") {
+            entry.relativePath = it->path().filename();
+        }
         entry.filename = it->path().filename().string();
         if (const auto capture = parseCaptureTime(entry.filename)) {
             entry.captureTime = *capture;
@@ -91,6 +114,35 @@ std::vector<ImageEntry> ImageLoader::list() const {
         entries.resize(maxImages_);
     }
     return entries;
+}
+
+std::filesystem::path markedOutputRelativePath(const std::filesystem::path& relativeInputPath) {
+    if (relativeInputPath.empty()) {
+        return {};
+    }
+
+    const std::filesystem::path filename = relativeInputPath.filename();
+    const std::filesystem::path outputFilename =
+        std::filesystem::u8path(withMarkedSuffix(filename.stem().u8string()) + ".jpg");
+
+    const std::filesystem::path parent = relativeInputPath.parent_path();
+    if (parent.empty()) {
+        return outputFilename;
+    }
+
+    // The first directory component is the user's input folder; keep the
+    // nested structure inside it and only add the "_marked" suffix to the
+    // top-level folder and to each image file.
+    std::filesystem::path outputParent;
+    auto component = parent.begin();
+    if (component != parent.end()) {
+        outputParent = std::filesystem::u8path(withMarkedSuffix(component->u8string()));
+        ++component;
+        for (; component != parent.end(); ++component) {
+            outputParent /= *component;
+        }
+    }
+    return outputParent / outputFilename;
 }
 
 bool ImageLoader::load(const std::filesystem::path& path, cv::Mat& image) {

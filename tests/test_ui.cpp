@@ -226,10 +226,27 @@ zones: []
             return 1;
         }
         CHECK(tabs->count() == 4);
-        CHECK(tabs->tabText(0) == QStringLiteral("Обзор"));
-        CHECK(tabs->tabText(1) == QStringLiteral("Обработка фотографий"));
-        CHECK(tabs->tabText(2) == QStringLiteral("История и статистика"));
+        CHECK(tabs->tabText(0) == QStringLiteral("Покрытие данных"));
+        CHECK(tabs->tabText(1) == QStringLiteral("Обработка"));
+        CHECK(tabs->tabText(2) == QStringLiteral("История"));
         CHECK(tabs->tabText(3) == QStringLiteral("Прогнозирование"));
+        CHECK(window.findChild<QTableWidget*>("coverage.timeline") != nullptr);
+        auto* coverageVersion = findByAccessibleName<QComboBox>(window, "coverage.version");
+        CHECK(coverageVersion != nullptr && coverageVersion->count() == 2);
+        if (coverageVersion != nullptr) {
+            const int versionAIndex = coverageVersion->findData(versionA);
+            CHECK(versionAIndex >= 0);
+            if (versionAIndex >= 0) {
+                coverageVersion->setCurrentIndex(versionAIndex);
+                app.processEvents();
+                CHECK(window.activeVersionId() == versionA);
+                const int versionBIndex = coverageVersion->findData(versionB);
+                if (versionBIndex >= 0) {
+                    coverageVersion->setCurrentIndex(versionBIndex);
+                    app.processEvents();
+                }
+            }
+        }
 
         // --- Overview, active version B -----------------------------------
         auto* latest = findByAccessibleName<QLabel>(window, "overview.latest");

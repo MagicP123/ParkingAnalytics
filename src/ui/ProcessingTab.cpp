@@ -15,6 +15,7 @@
 #include <QHeaderView>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
@@ -28,12 +29,17 @@
 #include "parking/Batch.hpp"
 #include "parking/Config.hpp"
 #include "parking/HistoryImport.hpp"
+#include "parking/ImageLoader.hpp"
 #include "parking/Sha256.hpp"
 #include "parking/TimeUtils.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <sstream>
+#include <regex>
+#include <unordered_set>
+#include <utility>
 
 namespace parking::ui {
 namespace {
@@ -67,6 +73,20 @@ QString flagsToText(const std::string& flags) {
         parts << QString::fromStdString(Analytics::flagLabel(flag));
     }
     return parts.isEmpty() ? QStringLiteral("—") : parts.join(QStringLiteral(", "));
+}
+
+std::optional<double> jsonNumber(const std::string& json, const std::string& key) {
+    const std::regex pattern("\\\"" + key + "\\\"\\s*:\\s*([-+0-9.eE]+)");
+    std::smatch match;
+    if (!std::regex_search(json, match, pattern)) return std::nullopt;
+    try { return std::stod(match[1].str()); } catch (...) { return std::nullopt; }
+}
+
+std::optional<std::string> jsonStringValue(const std::string& json, const std::string& key) {
+    const std::regex pattern("\\\"" + key + "\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"");
+    std::smatch match;
+    if (!std::regex_search(json, match, pattern)) return std::nullopt;
+    return match[1].str();
 }
 
 }  // namespace
@@ -354,11 +374,21 @@ void ProcessingTab::startProcessing() {
         !QFileInfo(folderText).isDir()) {
         appendLog(QStringLiteral("Ошибка: папка с фотографиями не найдена: ") + folderText);
         progressLabel_->setText(QStringLiteral("Папка с фотографиями не найдена."));
+        pendingRangeFrom_ = 0;
+        pendingRangeTo_ = 0;
+        pendingReplaceRange_ = false;
+        pendingSelectedParamsJson_.clear();
+        pendingDetectorVersionId_ = 0;
         return;
     }
     if (modelText.isEmpty() || !QFileInfo(modelText).isFile()) {
         appendLog(QStringLiteral("Ошибка: файл модели ONNX не найден: ") + modelText);
         progressLabel_->setText(QStringLiteral("Файл модели ONNX не найден."));
+        pendingRangeFrom_ = 0;
+        pendingRangeTo_ = 0;
+        pendingReplaceRange_ = false;
+        pendingSelectedParamsJson_.clear();
+        pendingDetectorVersionId_ = 0;
         return;
     }
 
@@ -368,7 +398,21 @@ void ProcessingTab::startProcessing() {
     } catch (const std::exception& error) {
         appendLog(QStringLiteral("Ошибка чтения конфигурации детектора: ") +
                   QString::fromUtf8(error.what()));
+        pendingRangeFrom_ = 0;
+        pendingRangeTo_ = 0;
+        pendingReplaceRange_ = false;
+        pendingSelectedParamsJson_.clear();
+        pendingDetectorVersionId_ = 0;
         return;
+    }
+
+    if (!pendingSelectedParamsJson_.empty()) {
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "iou")) config.detector.iou = *value;
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "imgsz")) config.detector.imgsz = static_cast<int>(*value);
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "rows")) config.detector.tiling.rows = static_cast<int>(*value);
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "cols")) config.detector.tiling.cols = static_cast<int>(*value);
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "overlap")) config.detector.tiling.overlap = *value;
+        if (const auto value = jsonNumber(pendingSelectedParamsJson_, "merge_iou")) config.detector.tiling.mergeIou = *value;
     }
 
     const std::string runId = BatchProcessor::makeRunId();
@@ -427,7 +471,8 @@ void ProcessingTab::startProcessing() {
     // parameters + processing mode). Matching photos are skipped before
     // decoding/inference; force reprocess ignores this set.
     std::vector<std::string> processedHashes;
-    const bool forceReprocess = forceCheck_->isChecked();
+    const bool rangeProcessing = pendingRangeFrom_ > 0 && pendingRangeTo_ > pendingRangeFrom_;
+    const bool forceReprocess = forceCheck_->isChecked() || pendingReplaceRange_;
     Database* db = window_->database();
     if (!forceReprocess && db != nullptr) {
         try {
@@ -438,6 +483,52 @@ void ProcessingTab::startProcessing() {
             appendLog(QStringLiteral("Не удалось прочитать историю обработанных фото: ") +
                       QString::fromUtf8(error.what()));
         }
+    }
+
+    // Preflight by content hash. This is informational and does not replace
+    // BatchProcessor's authoritative skip check before inference.
+    try {
+        const auto candidates = ImageLoader(sourceDir).list();
+        std::vector<std::string> sameVersionList = processedHashes;
+        if (db != nullptr) {
+            const auto exact = db->detectorVersionBySha(pendingVersionSha_);
+            if (exact) sameVersionList = db->processedImageHashes(exact->id);
+        }
+        std::unordered_set<std::string> sameVersion(sameVersionList.begin(), sameVersionList.end());
+        std::unordered_set<std::string> anyVersion;
+        if (db != nullptr) {
+            const auto hashes = db->processedImageHashes(0);
+            anyVersion.insert(hashes.begin(), hashes.end());
+        }
+        std::unordered_set<std::string> current;
+        int scanned = 0, newCount = 0, currentVersion = 0, duplicateCount = 0, otherVersion = 0;
+        int hashFailures = 0;
+        for (const auto& image : candidates) {
+            if (rangeProcessing && (!image.captureTimeFromFilename ||
+                                    image.captureTime < pendingRangeFrom_ ||
+                                    image.captureTime >= pendingRangeTo_)) continue;
+            ++scanned;
+            std::string hash;
+            try { hash = sha256File(image.path); } catch (...) { ++hashFailures; continue; }
+            if (!current.insert(hash).second) { ++duplicateCount; continue; }
+            if (sameVersion.count(hash)) ++currentVersion;
+            else if (anyVersion.count(hash)) ++otherVersion;
+            else ++newCount;
+        }
+        const QString report = QStringLiteral(
+            "Найдено изображений: %1\nНовых: %2\nУже обработано этой конфигурацией: %3\n"
+            "Точные дубликаты внутри папки: %4\nВ истории другой версии/параметров: %5\n"
+            "Не удалось прочитать/hash: %6\n\n"
+            "Идентификация выполняется по SHA-256 содержимого, не по имени файла.")
+            .arg(scanned).arg(newCount).arg(currentVersion).arg(duplicateCount).arg(otherVersion)
+            .arg(hashFailures);
+        QMessageBox::information(this, QStringLiteral("Предварительная проверка"), report);
+        QString singleLine = report;
+        singleLine.replace('\n', ' ');
+        appendLog(singleLine);
+    } catch (const std::exception& error) {
+        appendLog(QStringLiteral("Предварительный анализ папки не выполнен: ") +
+                  QString::fromUtf8(error.what()));
     }
 
     BatchOptions options;
@@ -451,6 +542,9 @@ void ProcessingTab::startProcessing() {
     options.lowConfidenceRatio = window_->settings().quality.lowConfidenceRatio;
     options.processedHashes = processedHashes;
     options.forceReprocess = forceReprocess;
+    options.captureFrom = pendingRangeFrom_;
+    options.captureTo = pendingRangeTo_;
+    options.requireFilenameCaptureTime = rangeProcessing;
     options.cancel = &cancel_;
 
     {
@@ -482,6 +576,11 @@ void ProcessingTab::startProcessing() {
                   .arg(modelText)
                   .arg(confidenceSpin_->value(), 0, 'f', 2)
                   .arg(modeCombo_->currentText()));
+    if (rangeProcessing) {
+        appendLog(QStringLiteral("Обрабатывается только выбранный диапазон по времени из имени файла: %1 — %2.")
+                      .arg(QString::fromUtf8(formatDateTimeRu(pendingRangeFrom_).c_str()))
+                      .arg(QString::fromUtf8(formatDateTimeRu(pendingRangeTo_ - 1).c_str())));
+    }
     if (forceReprocess) {
         appendLog(QStringLiteral("Принудительная повторная обработка: история будет игнорирована."));
     } else if (db == nullptr) {
@@ -623,7 +722,9 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
 
     // Persist batch, detector version and observations into SQLite history.
     Database* db = window_->database();
-    if (result.processed > 0 && db != nullptr) {
+    const bool replaceCanCommit = !pendingReplaceRange_ ||
+        (result.success && !result.cancelled && result.skipped == 0 && result.errors.empty());
+    if (result.processed > 0 && db != nullptr && replaceCanCommit) {
         try {
             DetectorVersion version;
             version.name = pendingModelPath_.filename().u8string() +
@@ -641,7 +742,9 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                 result.cancelled ? "cancelled" : (result.success ? "completed" : "failed");
             db->exec("BEGIN IMMEDIATE;");
             try {
-                const int versionId = db->upsertDetectorVersion(version);
+                const int versionId = pendingDetectorVersionId_ > 0
+                                          ? pendingDetectorVersionId_
+                                          : db->upsertDetectorVersion(version);
                 BatchRecord batch;
                 batch.startedAt = formatIso(
                     static_cast<std::time_t>(runStarted_.toSecsSinceEpoch()));
@@ -656,8 +759,15 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                 batch.note = "GUI processing run: новых " + std::to_string(result.processed) +
                              ", уже обработано " + std::to_string(result.alreadyProcessed) +
                              ", пропущено " + std::to_string(result.skipped);
+                if (pendingRangeFrom_ > 0) {
+                    batch.note += "; диапазон [" + formatIso(pendingRangeFrom_) + ", " +
+                                  formatIso(pendingRangeTo_) + ")";
+                    if (pendingReplaceRange_) batch.note += "; атомарная замена диапазона";
+                }
                 const int batchId = db->beginBatch(batch);
 
+                std::vector<FrameObservation> rangeRows;
+                rangeRows.reserve(result.frames.size());
                 for (const auto& frame : result.frames) {
                     FrameObservation observation;
                     observation.imageName = frame.imageName;
@@ -673,7 +783,15 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
                     observation.qualityFlags = frame.qualityFlags;
                     observation.imageSha256 = frame.imageSha256;
                     observation.processingMode = frame.processingMode;
-                    db->upsertObservation(observation, batchId, versionId);
+                    rangeRows.push_back(std::move(observation));
+                }
+                if (pendingReplaceRange_) {
+                    db->replaceObservationRange(pendingRangeFrom_, pendingRangeTo_, versionId,
+                                                batchId, rangeRows);
+                } else {
+                    for (const auto& observation : rangeRows) {
+                        db->upsertObservation(observation, batchId, versionId);
+                    }
                 }
                 db->finishBatch(batchId, batchStatus, result.processed,
                                 result.alreadyProcessed + result.skipped,
@@ -698,7 +816,45 @@ void ProcessingTab::handleFinished(const BatchResult& result) {
         }
     } else if (db == nullptr && result.processed > 0) {
         appendLog(QStringLiteral("База данных недоступна: результаты не сохранены в историю."));
+    } else if (pendingReplaceRange_ && !replaceCanCommit) {
+        appendLog(QStringLiteral("Замена отменена: есть ошибки/пропуски, старые записи оставлены без изменений."));
     }
+    pendingRangeFrom_ = 0;
+    pendingRangeTo_ = 0;
+    pendingReplaceRange_ = false;
+    pendingSelectedParamsJson_.clear();
+    pendingDetectorVersionId_ = 0;
+}
+
+void ProcessingTab::processRange(const std::filesystem::path& folder, std::time_t from,
+                                 std::time_t to, bool replaceExisting, int detectorVersionId) {
+    if (worker_.joinable()) {
+        QMessageBox::information(this, QStringLiteral("Обработка уже выполняется"),
+                                 QStringLiteral("Дождитесь завершения текущего запуска."));
+        return;
+    }
+    folderEdit_->setText(QDir::toNativeSeparators(QString::fromStdString(folder.u8string())));
+    pendingRangeFrom_ = from;
+    pendingRangeTo_ = to;
+    pendingReplaceRange_ = replaceExisting;
+    forceCheck_->setChecked(replaceExisting);
+    pendingDetectorVersionId_ = detectorVersionId;
+    pendingSelectedParamsJson_.clear();
+    if (detectorVersionId > 0 && window_->database() != nullptr) {
+        const auto version = window_->database()->detectorVersion(detectorVersionId);
+        if (version) {
+            std::filesystem::path model = std::filesystem::u8path(version->path);
+            if (model.is_relative()) model = window_->settings().rootDir / model;
+            modelEdit_->setText(QDir::toNativeSeparators(QString::fromStdString(model.u8string())));
+            pendingSelectedParamsJson_ = version->paramsJson;
+            if (const auto value = jsonNumber(version->paramsJson, "confidence")) confidenceSpin_->setValue(*value);
+            if (const auto value = jsonStringValue(version->paramsJson, "mode")) {
+                const int index = modeCombo_->findText(QString::fromStdString(*value));
+                if (index >= 0) modeCombo_->setCurrentIndex(index);
+            }
+        }
+    }
+    startProcessing();
 }
 
 void ProcessingTab::fillResults(const BatchResult& result) {

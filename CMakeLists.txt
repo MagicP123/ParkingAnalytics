@@ -103,6 +103,7 @@ set(PARKING_UI_SOURCES
   src/ui/HistoryTab.cpp
   src/ui/ProcessingTab.cpp
   src/ui/ForecastTab.cpp
+  src/ui/DataCoverageTab.cpp
   include/parking/ui/MainWindow.hpp
   include/parking/ui/Tabs.hpp
   include/parking/ui/Charts.hpp

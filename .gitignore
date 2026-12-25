@@ -1,6 +1,7 @@
 build/
 /CMakeFiles/
 /runs/
+data/input/
 data/output/
 data/runs/
 data/parking.db

@@ -20,6 +20,7 @@ struct ImageEntry {
     std::string filename;
     std::string timestamp;
     std::time_t captureTime = 0;
+    bool captureTimeFromFilename = false;
 };
 
 // Maps an image path relative to the input root to the relative path of its

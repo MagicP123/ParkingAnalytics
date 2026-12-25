@@ -20,6 +20,7 @@ class OverviewTab;
 class ProcessingTab;
 class HistoryTab;
 class ForecastTab;
+class DataCoverageTab;
 
 class MainWindow : public QMainWindow {
 public:
@@ -36,6 +37,8 @@ public:
     std::string activeVersionName() const;
     QStringList availableZones() const;
     void notifyDataChanged();
+    void processRange(const std::filesystem::path& folder, std::time_t from, std::time_t to,
+                      bool replaceExisting, int detectorVersionId = 0);
     void updateHeaderStatus();
 
 private:
@@ -55,6 +58,7 @@ private:
     ProcessingTab* processingTab_ = nullptr;
     HistoryTab* historyTab_ = nullptr;
     ForecastTab* forecastTab_ = nullptr;
+    DataCoverageTab* dataCoverageTab_ = nullptr;
 };
 
 }  // namespace parking::ui

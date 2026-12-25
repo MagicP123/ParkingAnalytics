@@ -187,6 +187,10 @@ TEST(Database, ProcessedHashesAreScopedByDetectorVersionAndMode) {
     const auto hashesV2 = db.processedImageHashes(v2);
     ASSERT_EQ(hashesV2.size(), 1u);
     EXPECT_EQ(hashesV2[0], "HASH_A");
+    const auto allHashes = db.processedImageHashes(0);
+    EXPECT_EQ(allHashes.size(), 2u);
+    EXPECT_NE(std::find(allHashes.begin(), allHashes.end(), "HASH_A"), allHashes.end());
+    EXPECT_NE(std::find(allHashes.begin(), allHashes.end(), "HASH_B"), allHashes.end());
 
     const auto storedVersion = db.detectorVersionBySha(version2.sha256);
     ASSERT_TRUE(storedVersion.has_value());
@@ -197,6 +201,74 @@ TEST(Database, ProcessedHashesAreScopedByDetectorVersionAndMode) {
     ASSERT_EQ(rows.size(), 3u);
     EXPECT_EQ(rows[0].imageSha256, "HASH_A");
     EXPECT_EQ(rows[0].processingMode, "whole");
+}
+
+TEST(Database, CoverageDistinguishesMissingBinsFromZeroVehicleObservations) {
+    TempDir temp("coverage");
+    parking::Database db(temp.path / "parking.db");
+    parking::DetectorVersion version;
+    version.name = "coverage";
+    version.path = "coverage.onnx";
+    version.sha256 = parking::sha256Bytes("coverage-model");
+    const int versionId = db.upsertDetectorVersion(version);
+    parking::BatchRecord batch;
+    batch.sourceDir = "input";
+    batch.outputDir = "output";
+    batch.detectorVersionId = versionId;
+    const int batchId = db.beginBatch(batch);
+    const auto day = parking::makeLocalTime(2026, 11, 20, 0, 0, 0);
+    auto first = makeObservation("first.jpg", day + 5 * 3600, 0, 0, 0);
+    auto second = makeObservation("second.jpg", day + 6 * 3600, 7, 6, 1);
+    auto last = makeObservation("last.jpg", day + 22 * 3600, 3, 3, 0);
+    db.upsertObservation(first, batchId, versionId);
+    db.upsertObservation(second, batchId, versionId);
+    db.upsertObservation(last, batchId, versionId);
+
+    const auto coverage = db.coverageDay(day, versionId);
+    EXPECT_EQ(coverage.observations, 3);
+    EXPECT_EQ(coverage.observedBins, 3);
+    EXPECT_EQ(coverage.zeroVehicleObservations, 1);
+    EXPECT_EQ(coverage.firstMinute, 300);
+    EXPECT_EQ(coverage.lastMinute, 1320);
+    EXPECT_EQ(coverage.observationsPerBin[30], 1);
+    EXPECT_EQ(coverage.vehiclesPerBin[30], 0);
+    EXPECT_EQ(coverage.observationsPerBin[36], 1);
+    EXPECT_EQ(coverage.observationsPerBin[132], 1);
+    EXPECT_EQ(coverage.missingRanges.front(), "00:00–05:00");
+    EXPECT_EQ(coverage.missingRanges.back(), "22:10–24:00");
+    const auto days = db.observationDays(versionId, day, day + 86400);
+    ASSERT_EQ(days.size(), 1u);
+    EXPECT_EQ(days.front(), day);
+}
+
+TEST(Database, ReplaceRangeIsVersionScopedAndRollsBackOnInvalidInput) {
+    TempDir temp("replace_range");
+    parking::Database db(temp.path / "parking.db");
+    parking::DetectorVersion v1;
+    v1.name = "v1"; v1.path = "v1.onnx"; v1.sha256 = parking::sha256Bytes("replace-v1");
+    parking::DetectorVersion v2;
+    v2.name = "v2"; v2.path = "v2.onnx"; v2.sha256 = parking::sha256Bytes("replace-v2");
+    const int id1 = db.upsertDetectorVersion(v1);
+    const int id2 = db.upsertDetectorVersion(v2);
+    parking::BatchRecord batch;
+    batch.sourceDir = "input"; batch.outputDir = "output"; batch.detectorVersionId = id1;
+    const int batchId = db.beginBatch(batch);
+    const auto day = parking::makeLocalTime(2026, 11, 20, 0, 0, 0);
+    db.upsertObservation(makeObservation("old-v1.jpg", day + 3600, 10, 8, 2), batchId, id1);
+    db.upsertObservation(makeObservation("old-v2.jpg", day + 3600, 20, 18, 2), batchId, id2);
+    const auto replacement = makeObservation("new-v1.jpg", day + 7200, 13, 11, 2);
+    db.replaceObservationRange(day, day + 86400, id1, batchId, {replacement});
+    auto rows = db.observationsForVersion(id1);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows.front().imageName, "new-v1.jpg");
+    EXPECT_EQ(db.observationsForVersion(id2).front().imageName, "old-v2.jpg");
+
+    auto invalid = makeObservation("outside.jpg", day + 90000, 1, 1, 0);
+    EXPECT_THROW(db.replaceObservationRange(day, day + 86400, id1, batchId, {invalid}),
+                 std::runtime_error);
+    rows = db.observationsForVersion(id1);
+    ASSERT_EQ(rows.size(), 1u);
+    EXPECT_EQ(rows.front().imageName, "new-v1.jpg");
 }
 
 TEST(Database, MigratesOldObservationsTableWithHashColumns) {

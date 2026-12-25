@@ -72,6 +72,19 @@ struct DatabaseStats {
     std::string integrityReport;
 };
 
+struct CoverageDay {
+    std::time_t dayStart = 0;
+    int observations = 0;
+    int observedBins = 0;
+    int zeroVehicleObservations = 0;
+    int untrustedTimestampObservations = 0;
+    int firstMinute = -1;
+    int lastMinute = -1;
+    std::vector<int> observationsPerBin;
+    std::vector<int> vehiclesPerBin;
+    std::vector<std::string> missingRanges;
+};
+
 struct ModelComparison {
     int versionA = 0;
     int versionB = 0;
@@ -127,12 +140,18 @@ public:
 
     int64_t upsertObservation(const FrameObservation& observation, int batchId, int detectorVersionId);
     bool observationExists(const std::string& imageName, std::time_t capturedEpoch, int versionId) const;
-    // Distinct non-empty SHA-256 hashes of images already stored for a detector version.
+    // Distinct non-empty SHA-256 hashes. versionId == 0 means all detector versions.
     std::vector<std::string> processedImageHashes(int versionId) const;
     std::vector<FrameObservation> observations(std::time_t fromEpoch, std::time_t toEpoch,
                                                int versionId, int limit = 0,
                                                bool ascending = true) const;
     std::vector<FrameObservation> observationsForVersion(int versionId) const;
+    CoverageDay coverageDay(std::time_t dayStart, int versionId, int binMinutes = 10) const;
+    std::vector<std::time_t> observationDays(int versionId, std::time_t fromEpoch,
+                                             std::time_t toEpoch) const;
+    std::vector<int> detectorVersionsForDay(std::time_t day) const;
+    void replaceObservationRange(std::time_t fromEpoch, std::time_t toEpoch, int versionId,
+                                 int batchId, const std::vector<FrameObservation>& observations);
     std::optional<FrameObservation> latestObservation(int versionId) const;
 
     int activeDetectorVersion();

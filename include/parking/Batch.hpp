@@ -27,6 +27,7 @@ struct FrameRecord {
     double meanConfidence = 0.0;
     double lowConfidenceRatio = 0.0;
     std::string qualityFlags;
+    bool captureTimeFromFilename = false;
 };
 
 struct BatchProgress {
@@ -57,6 +58,11 @@ struct BatchOptions {
     // adds hashes processed during the current run to avoid duplicates.
     std::vector<std::string> processedHashes;
     bool forceReprocess = false;
+    // Optional half-open capture-time range [from, to). Images whose time
+    // cannot be parsed from their filename are excluded from scoped runs.
+    std::time_t captureFrom = 0;
+    std::time_t captureTo = 0;
+    bool requireFilenameCaptureTime = false;
     std::function<void(const BatchProgress&)> progress;
     std::function<void(const std::string&)> log;
     std::atomic<bool>* cancel = nullptr;

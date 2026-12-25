@@ -116,21 +116,35 @@ TEST(OutputLayout, ImageLoaderKeepsRelativePathsForLooseFilesAndFolders) {
         ("parking_layout_" + std::to_string(stamp));
     std::filesystem::create_directories(root / "input" / "batch" / "nested");
     std::filesystem::create_directories(root / "input" / "photos");
+    std::filesystem::create_directories(root / "input" / "timestamped");
     {
         std::ofstream(root / "input" / "loose.jpg", std::ios::binary) << "x";
         std::ofstream(root / "input" / "photos" / "one.jpg", std::ios::binary) << "x";
         std::ofstream(root / "input" / "batch" / "nested" / "two.png", std::ios::binary) << "x";
+        std::ofstream(root / "input" / "timestamped" / "2026-11-20_001_14_00_00.jpg",
+                      std::ios::binary) << "x";
     }
 
     const auto entries = parking::ImageLoader(root / "input").list();
-    ASSERT_EQ(entries.size(), 3u);
+    ASSERT_EQ(entries.size(), 4u);
     std::vector<std::string> relativePaths;
     for (const auto& entry : entries) {
         relativePaths.push_back(entry.relativePath.generic_u8string());
     }
     std::sort(relativePaths.begin(), relativePaths.end());
     EXPECT_EQ(relativePaths,
-              (std::vector<std::string>{"batch/nested/two.png", "loose.jpg", "photos/one.jpg"}));
+              (std::vector<std::string>{"batch/nested/two.png", "loose.jpg", "photos/one.jpg",
+                                        "timestamped/2026-11-20_001_14_00_00.jpg"}));
+    const auto timestamped = std::find_if(entries.begin(), entries.end(), [](const auto& entry) {
+        return entry.filename.find("2026-11-20") != std::string::npos;
+    });
+    ASSERT_NE(timestamped, entries.end());
+    EXPECT_TRUE(timestamped->captureTimeFromFilename);
+    const auto fallback = std::find_if(entries.begin(), entries.end(), [](const auto& entry) {
+        return entry.filename == "loose.jpg";
+    });
+    ASSERT_NE(fallback, entries.end());
+    EXPECT_FALSE(fallback->captureTimeFromFilename);
 
     std::error_code error;
     std::filesystem::remove_all(root, error);

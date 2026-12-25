@@ -124,6 +124,7 @@ std::vector<ImageEntry> ImageLoader::list() const {
         if (const auto capture = parseCaptureTime(entry.filename)) {
             entry.captureTime = *capture;
             entry.timestamp = formatCompact(*capture);
+            entry.captureTimeFromFilename = true;
         } else {
             entry.timestamp = timestamp(it->path());
             if (const auto fallback = parseTimestampText(entry.timestamp)) {

@@ -19,6 +19,7 @@
 #include <vector>
 
 class QCheckBox;
+class QCalendarWidget;
 class QComboBox;
 class QDateEdit;
 class QDateTimeEdit;
@@ -30,6 +31,7 @@ class QProgressBar;
 class QPushButton;
 class QTableWidget;
 class QTimer;
+class QTimeEdit;
 class QVBoxLayout;
 
 namespace parking {
@@ -70,6 +72,8 @@ public:
     explicit ProcessingTab(MainWindow* window);
     ~ProcessingTab() override;
     void refresh();
+    void processRange(const std::filesystem::path& folder, std::time_t from,
+                      std::time_t to, bool replaceExisting, int detectorVersionId = 0);
 
 private:
     void browseFolder();
@@ -129,6 +133,37 @@ private:
     std::string pendingModelDigest_;
     std::string pendingParamsJson_;
     std::string pendingVersionSha_;
+    std::time_t pendingRangeFrom_ = 0;
+    std::time_t pendingRangeTo_ = 0;
+    bool pendingReplaceRange_ = false;
+    std::string pendingSelectedParamsJson_;
+    int pendingDetectorVersionId_ = 0;
+};
+
+class DataCoverageTab : public QWidget {
+public:
+    explicit DataCoverageTab(MainWindow* window);
+    void refresh();
+private:
+    void refreshSelectedDay();
+    void browseFolder();
+    void processSelectedRange();
+    void selectActiveVersion();
+    void applyDayVersion();
+    void refreshVersionSelectors();
+    MainWindow* window_;
+    QCalendarWidget* calendar_ = nullptr;
+    QLabel* summaryLabel_ = nullptr;
+    QLabel* detailLabel_ = nullptr;
+    QTableWidget* timeline_ = nullptr;
+    QLineEdit* folderEdit_ = nullptr;
+    QComboBox* versionCombo_ = nullptr;
+    QComboBox* dayVersionCombo_ = nullptr;
+    QPushButton* applyDayVersionButton_ = nullptr;
+    QCheckBox* replaceCheck_ = nullptr;
+    QTimeEdit* fromTime_ = nullptr;
+    QTimeEdit* toTime_ = nullptr;
+    QPushButton* processButton_ = nullptr;
 };
 
 class HistoryTab : public QWidget {

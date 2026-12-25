@@ -213,7 +213,19 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
         }
 
         ImageLoader loader(config.imagesDir, config.maxImages);
-        const std::vector<ImageEntry> images = loader.list();
+        std::vector<ImageEntry> images = loader.list();
+        if (options.captureFrom > 0 || options.captureTo > 0 ||
+            options.requireFilenameCaptureTime) {
+            images.erase(std::remove_if(images.begin(), images.end(), [&](const ImageEntry& entry) {
+                if (options.requireFilenameCaptureTime && !entry.captureTimeFromFilename) {
+                    return true;
+                }
+                if (options.captureFrom > 0 && entry.captureTime < options.captureFrom) {
+                    return true;
+                }
+                return options.captureTo > 0 && entry.captureTime >= options.captureTo;
+            }), images.end());
+        }
         result.imagesFound = static_cast<int>(images.size());
         log("Found images: " + std::to_string(images.size()));
         if (images.empty()) {
@@ -358,6 +370,7 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             record.imagePath = entry.path.u8string();
             record.imageSha256 = imageHash;
             record.processingMode = processingMode;
+            record.captureTimeFromFilename = entry.captureTimeFromFilename;
             record.capturedEpoch = entry.captureTime;
             if (record.capturedEpoch <= 0) {
                 if (const auto parsed = parseTimestampText(entry.timestamp)) {
@@ -387,6 +400,9 @@ BatchResult BatchProcessor::run(AppConfig config, const BatchOptions& options) {
             if (!detections.empty() &&
                 record.lowConfidenceRatio > options.lowConfidenceRatio) {
                 flags.push_back("many_low_confidence");
+            }
+            if (!entry.captureTimeFromFilename) {
+                flags.push_back("capture_time_from_file_mtime");
             }
             const int captureHour = record.capturedEpoch > 0 ? hourOfDay(record.capturedEpoch) : 12;
             if (record.total == 0 && captureHour >= 7 && captureHour <= 19) {

@@ -562,15 +562,13 @@ WHERE image_name = ? AND captured_epoch = ? AND detector_version_id = ? LIMIT 1;
 
 std::vector<std::string> Database::processedImageHashes(int versionId) const {
     std::vector<std::string> result;
-    if (versionId <= 0) {
-        return result;
-    }
-    Statement stmt(handleOrThrow(), R"SQL(
-SELECT DISTINCT image_sha256 FROM observations
-WHERE detector_version_id = ? AND image_sha256 <> ''
-ORDER BY image_sha256;
-)SQL");
-    stmt.bindInt(1, versionId);
+    const std::string sql = versionId > 0
+        ? "SELECT DISTINCT image_sha256 FROM observations WHERE detector_version_id = ? "
+          "AND image_sha256 <> '' ORDER BY image_sha256;"
+        : "SELECT DISTINCT image_sha256 FROM observations WHERE image_sha256 <> '' "
+          "ORDER BY image_sha256;";
+    Statement stmt(handleOrThrow(), sql);
+    if (versionId > 0) stmt.bindInt(1, versionId);
     while (stmt.stepRow()) {
         result.push_back(stmt.columnText(0));
     }
@@ -621,6 +619,120 @@ std::vector<FrameObservation> Database::observations(std::time_t fromEpoch, std:
 
 std::vector<FrameObservation> Database::observationsForVersion(int versionId) const {
     return observations(0, 0, versionId, 0, true);
+}
+
+CoverageDay Database::coverageDay(std::time_t day, int versionId, int binMinutes) const {
+    if (binMinutes <= 0 || 1440 % binMinutes != 0) {
+        throw std::invalid_argument("Coverage bin size must divide 1440 minutes");
+    }
+    CoverageDay result;
+    result.dayStart = dayStart(day);
+    const int bins = 1440 / binMinutes;
+    result.observationsPerBin.assign(static_cast<std::size_t>(bins), 0);
+    result.vehiclesPerBin.assign(static_cast<std::size_t>(bins), 0);
+    const auto rows = observations(result.dayStart, addDays(result.dayStart, 1), versionId, 0, true);
+    for (const auto& row : rows) {
+        if (row.capturedEpoch < result.dayStart || row.capturedEpoch >= addDays(result.dayStart, 1)) {
+            continue;
+        }
+        if (row.qualityFlags.find("capture_time_from_") != std::string::npos) {
+            ++result.observations;
+            ++result.untrustedTimestampObservations;
+            continue;
+        }
+        const int minute = minuteOfDay(row.capturedEpoch);
+        const int index = minute / binMinutes;
+        if (index < 0 || index >= bins) {
+            continue;
+        }
+        ++result.observations;
+        if (row.total == 0) {
+            ++result.zeroVehicleObservations;
+        }
+        ++result.observationsPerBin[static_cast<std::size_t>(index)];
+        result.vehiclesPerBin[static_cast<std::size_t>(index)] += row.total;
+        if (result.firstMinute < 0 || minute < result.firstMinute) result.firstMinute = minute;
+        if (minute > result.lastMinute) result.lastMinute = minute;
+    }
+    for (int i = 0; i < bins; ++i) {
+        if (result.observationsPerBin[static_cast<std::size_t>(i)] > 0) ++result.observedBins;
+    }
+    int i = 0;
+    while (i < bins) {
+        if (result.observationsPerBin[static_cast<std::size_t>(i)] > 0) {
+            ++i;
+            continue;
+        }
+        const int begin = i;
+        while (i < bins && result.observationsPerBin[static_cast<std::size_t>(i)] == 0) ++i;
+        const int startMinute = begin * binMinutes;
+        const int endMinute = i * binMinutes;
+        auto clock = [](int minute) {
+            std::ostringstream out;
+            out << (minute / 60 < 10 ? "0" : "") << minute / 60 << ':'
+                << (minute % 60 < 10 ? "0" : "") << minute % 60;
+            return out.str();
+        };
+        result.missingRanges.push_back(clock(startMinute) + "–" + (endMinute == 1440 ? "24:00" : clock(endMinute)));
+    }
+    return result;
+}
+
+std::vector<std::time_t> Database::observationDays(int versionId, std::time_t fromEpoch,
+                                                   std::time_t toEpoch) const {
+    std::vector<std::time_t> days;
+    const auto rows = observations(fromEpoch, toEpoch, versionId, 0, true);
+    for (const auto& row : rows) {
+        const auto day = dayStart(row.capturedEpoch);
+        if (days.empty() || days.back() != day) days.push_back(day);
+    }
+    return days;
+}
+
+std::vector<int> Database::detectorVersionsForDay(std::time_t day) const {
+    std::vector<int> result;
+    const auto begin = dayStart(day);
+    const auto end = addDays(begin, 1);
+    Statement stmt(handleOrThrow(),
+                   "SELECT DISTINCT detector_version_id FROM observations "
+                   "WHERE captured_epoch >= ? AND captured_epoch < ? "
+                   "ORDER BY detector_version_id;");
+    stmt.bindInt64(1, static_cast<std::int64_t>(begin));
+    stmt.bindInt64(2, static_cast<std::int64_t>(end));
+    while (stmt.stepRow()) result.push_back(stmt.columnInt(0));
+    return result;
+}
+
+void Database::replaceObservationRange(std::time_t fromEpoch, std::time_t toEpoch, int versionId,
+                                       int batchId,
+                                       const std::vector<FrameObservation>& rows) {
+    if (versionId <= 0 || fromEpoch <= 0 || toEpoch <= fromEpoch) {
+        throw std::invalid_argument("Invalid version or observation replacement range");
+    }
+    exec("SAVEPOINT replace_observation_range;");
+    try {
+        Statement remove(handleOrThrow(),
+                         "DELETE FROM observations WHERE detector_version_id = ? "
+                         "AND captured_epoch >= ? AND captured_epoch < ?;");
+        remove.bindInt(1, versionId);
+        remove.bindInt64(2, static_cast<std::int64_t>(fromEpoch));
+        remove.bindInt64(3, static_cast<std::int64_t>(toEpoch));
+        remove.exec();
+        for (const auto& row : rows) {
+            if (row.capturedEpoch < fromEpoch || row.capturedEpoch >= toEpoch) {
+                throw std::runtime_error("Replacement observation is outside the selected range");
+            }
+            upsertObservation(row, batchId, versionId);
+        }
+        exec("RELEASE SAVEPOINT replace_observation_range;");
+    } catch (...) {
+        try {
+            exec("ROLLBACK TO SAVEPOINT replace_observation_range;");
+            exec("RELEASE SAVEPOINT replace_observation_range;");
+        } catch (...) {
+        }
+        throw;
+    }
 }
 
 std::optional<FrameObservation> Database::latestObservation(int versionId) const {

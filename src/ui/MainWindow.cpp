@@ -15,6 +15,7 @@
 #include <QWidget>
 
 #include <set>
+#include <algorithm>
 
 namespace parking::ui {
 namespace {
@@ -125,11 +126,13 @@ MainWindow::MainWindow(const QString& configPath) {
     processingTab_ = new ProcessingTab(this);
     historyTab_ = new HistoryTab(this);
     forecastTab_ = new ForecastTab(this);
+    dataCoverageTab_ = new DataCoverageTab(this);
 
-    tabs_->addTab(overviewTab_, QStringLiteral("Обзор"));
-    tabs_->addTab(processingTab_, QStringLiteral("Обработка фотографий"));
-    tabs_->addTab(historyTab_, QStringLiteral("История и статистика"));
+    tabs_->addTab(dataCoverageTab_, QStringLiteral("Покрытие данных"));
+    tabs_->addTab(processingTab_, QStringLiteral("Обработка"));
+    tabs_->addTab(historyTab_, QStringLiteral("История"));
     tabs_->addTab(forecastTab_, QStringLiteral("Прогнозирование"));
+    tabs_->setCurrentIndex(0);
     contentLayout->addWidget(tabs_);
     rootLayout->addWidget(content, 1);
 
@@ -163,7 +166,11 @@ std::vector<FrameObservation> MainWindow::activeObservations() const {
         return {};
     }
     try {
-        return database_->observationsForVersion(activeVersionId_);
+        auto rows = database_->observationsForVersion(activeVersionId_);
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const FrameObservation& row) {
+            return row.qualityFlags.find("capture_time_from_") != std::string::npos;
+        }), rows.end());
+        return rows;
     } catch (const std::exception&) {
         return {};
     }
@@ -222,6 +229,14 @@ void MainWindow::notifyDataChanged() {
     refreshAllTabs();
 }
 
+void MainWindow::processRange(const std::filesystem::path& folder, std::time_t from,
+                              std::time_t to, bool replaceExisting, int detectorVersionId) {
+    if (processingTab_ != nullptr) {
+        processingTab_->processRange(folder, from, to, replaceExisting, detectorVersionId);
+        tabs_->setCurrentWidget(processingTab_);
+    }
+}
+
 void MainWindow::refreshAllTabs() {
     if (database_) {
         try {
@@ -244,6 +259,9 @@ void MainWindow::refreshAllTabs() {
     if (processingTab_ != nullptr) {
         processingTab_->refresh();
     }
+    if (dataCoverageTab_ != nullptr) {
+        dataCoverageTab_->refresh();
+    }
     if (tabs_ != nullptr && tabs_->currentIndex() == 3 && forecastTab_ != nullptr) {
         forecastTab_->onShown();
     }
@@ -251,14 +269,16 @@ void MainWindow::refreshAllTabs() {
 }
 
 void MainWindow::onTabChanged(int index) {
-    if (index == 0 && overviewTab_ != nullptr) {
-        overviewTab_->refresh();
+    if (index == 0 && dataCoverageTab_ != nullptr) {
+        dataCoverageTab_->refresh();
+    } else if (index == 1 && processingTab_ != nullptr) {
+        processingTab_->refresh();
     } else if (index == 2 && historyTab_ != nullptr) {
         historyTab_->refresh();
     } else if (index == 3 && forecastTab_ != nullptr) {
         forecastTab_->onShown();
-    } else if (index == 1 && processingTab_ != nullptr) {
-        processingTab_->refresh();
+    } else if (index == 99 && overviewTab_ != nullptr) {
+        overviewTab_->refresh();
     }
 }
 

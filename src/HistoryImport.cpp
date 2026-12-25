@@ -287,6 +287,7 @@ ImportResult importOccupancyCsv(Database& database, const AppSettings& settings,
                     continue;
                 }
                 std::optional<std::time_t> captured = parseCaptureTime(observation.imageName);
+                const bool captureTimeFromFilename = captured.has_value();
                 if (!captured && timestampIndex >= 0 &&
                     static_cast<std::size_t>(timestampIndex) < row.size()) {
                     captured = parseTimestampText(trim(row[static_cast<std::size_t>(timestampIndex)]));
@@ -337,6 +338,10 @@ ImportResult importOccupancyCsv(Database& database, const AppSettings& settings,
                         static_cast<double>(confIt->second.low) / static_cast<double>(confIt->second.count);
                 }
                 observation.qualityFlags = buildFlags(observation, confidenceKnown, settings);
+                if (!captureTimeFromFilename) {
+                    if (!observation.qualityFlags.empty()) observation.qualityFlags += ';';
+                    observation.qualityFlags += "capture_time_from_legacy_timestamp";
+                }
 
                 if (database.observationExists(observation.imageName, observation.capturedEpoch,
                                                result.detectorVersionId)) {
